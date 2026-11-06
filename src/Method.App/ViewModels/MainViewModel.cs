@@ -37,6 +37,7 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
     /// in protocol mode. proceed is false only when the user cancelled or the install failed.</summary>
     private async Task<(bool Proceed, string? PlayerPath)> ResolveLauncherAsync()
     {
+        SyncFastFlags();
         if (!_settings.UseBuiltInLauncher) return (true, null);
         var player = await _dialogs.EnsureRobloxClientAsync(_bootstrap);
         return player is null ? (false, null) : (true, player);
@@ -46,10 +47,15 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
     /// client is already installed, with no download window. Null falls back to the protocol handler.</summary>
     private async Task<string?> ReadyPlayerPathAsync()
     {
+        SyncFastFlags();
         if (!_settings.UseBuiltInLauncher) return null;
         try { return await _bootstrap.PlayerPathIfReadyAsync(CancellationToken.None); }
         catch { return null; }
     }
+
+    /// <summary>Writes the effective FastFlags (custom + low-resource) to the client before launch.</summary>
+    private void SyncFastFlags() =>
+        Core.Launch.FastFlags.Sync(_settings.FastFlags, _settings.OptimizeClient, _settings.OptimizeFpsCap);
 
     public ObservableCollection<string> Presets { get; } = new();
     /// <summary>Status-column filter: "All", "Valid", "Expired", "Banned", "Unchecked".</summary>

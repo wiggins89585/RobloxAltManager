@@ -1,24 +1,15 @@
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 
 namespace Method.Core.Launch;
 
 /// <summary>
-/// "Low-resource" mode, so many Roblox clients can run at once without maxing the machine out.
-/// Two parts:
-///  1. FFlags written to Roblox's own ClientAppSettings.json — cap the FPS and force the lowest
-///     graphics quality. These are read when a client starts, so they apply to the NEXT launch.
-///  2. Per-process tweaks applied to a running client — below-normal CPU priority and EcoQoS power
-///     throttling, so Windows schedules them cheaply and the foreground stays responsive.
-/// Everything is best-effort; nothing here cheats or modifies gameplay — only graphics/perf settings.
+/// Per-process tweaks for a launched client in low-resource mode: below-normal CPU priority and
+/// EcoQoS power throttling, so Windows schedules it cheaply and the foreground stays responsive.
+/// The FPS/graphics FastFlags that go with low-resource mode are written by <see cref="FastFlags"/>.
 /// </summary>
 public static class ClientOptimizer
 {
-    private static string VersionsFolder => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roblox", "Versions");
-
     /// <summary>Applies the per-process tweaks (priority + EcoQoS) to a launched client.</summary>
     public static void Apply(int pid)
     {
@@ -29,44 +20,6 @@ public static class ClientOptimizer
             try { EnableEcoQoS(p.Handle); } catch { /* unsupported OS */ }
         }
         catch { /* process already gone */ }
-    }
-
-    /// <summary>Writes (or clears) the FPS-cap / low-graphics FFlags for every installed client version.
-    /// <paramref name="fpsCap"/> ≤ 0 leaves the FPS uncapped.</summary>
-    public static void SyncFFlags(bool lowResource, int fpsCap)
-    {
-        if (!Directory.Exists(VersionsFolder)) return;
-
-        string? json = null;
-        if (lowResource)
-        {
-            var flags = new Dictionary<string, object>
-            {
-                // 1 = lowest graphics quality level; biggest single GPU saving.
-                ["DFIntDebugFRMQualityLevelOverride"] = 1,
-            };
-            if (fpsCap > 0) flags["DFIntTaskSchedulerTargetFps"] = fpsCap; // cap the frame rate
-            json = JsonSerializer.Serialize(flags, new JsonSerializerOptions { WriteIndented = true });
-        }
-
-        foreach (var dir in Directory.GetDirectories(VersionsFolder))
-        {
-            if (!File.Exists(Path.Combine(dir, "RobloxPlayerBeta.exe"))) continue;
-            var file = Path.Combine(dir, "ClientSettings", "ClientAppSettings.json");
-            try
-            {
-                if (json is null)
-                {
-                    if (File.Exists(file)) File.Delete(file);
-                }
-                else
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                    File.WriteAllText(file, json);
-                }
-            }
-            catch { /* skip a version we can't write */ }
-        }
     }
 
     // ---- EcoQoS (PROCESS_POWER_THROTTLING_EXECUTION_SPEED): run the process on efficiency cores at

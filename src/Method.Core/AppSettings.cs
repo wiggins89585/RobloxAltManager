@@ -67,6 +67,7 @@ public sealed class AppSettings
     public bool UseBuiltInLauncher { get; set; } = true;  // Method installs/launches the Roblox client itself (custom bootstrapper)
     public bool OptimizeClient { get; set; }        // low-resource mode: cap FPS + lowest graphics + below-normal priority + EcoQoS
     public int OptimizeFpsCap { get; set; } = 20;    // FPS cap used in low-resource mode (0 = uncapped)
+    public Dictionary<string, string> FastFlags { get; set; } = new();   // custom Roblox FFlags, applied on launch
     /// <summary>Run bulk logins and group joins in simultaneous windows instead of one at a time.</summary>
     public bool ParallelBrowserTasks { get; set; }
 

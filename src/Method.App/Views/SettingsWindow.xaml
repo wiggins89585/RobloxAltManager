@@ -53,6 +53,10 @@
                 <TextBox x:Name="FpsCap" Width="44" Margin="6,0,6,0"/>
                 <TextBlock Text="(0 = uncapped; lower = less CPU/GPU)" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
             </StackPanel>
+            <Button Content="Edit FastFlags…" HorizontalAlignment="Left" Margin="0,8,0,0" Padding="10,3" Click="FastFlags_Click"
+                    ToolTip="Add custom Roblox FastFlags (graphics/performance tweaks) applied to every launch"/>
+            <Button x:Name="DefaultHandlerButton" HorizontalAlignment="Left" Margin="0,6,0,0" Padding="10,3" Click="DefaultHandler_Click"
+                    ToolTip="Make clicking Play on roblox.com launch through Method (system-wide; reversible)"/>
 
             <Border Height="1" Background="{DynamicResource Line}" Margin="0,12"/>
 

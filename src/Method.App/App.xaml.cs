@@ -33,6 +33,18 @@ public partial class App : Application
         CrashLog.Install(this);
         ShutdownMode = ShutdownMode.OnExplicitShutdown; // don't exit when the password prompt closes
 
+        // Invoked as the roblox-player: handler (e.g. Play on the website)? Bootstrap + launch, then exit —
+        // don't open the account manager.
+        var protocolArg = e.Args.FirstOrDefault(a =>
+            a.StartsWith("roblox-player:", StringComparison.OrdinalIgnoreCase) ||
+            a.StartsWith("roblox:", StringComparison.OrdinalIgnoreCase));
+        if (protocolArg is not null)
+        {
+            await HandleProtocolLaunchAsync(protocolArg);
+            Shutdown();
+            return;
+        }
+
         var guard = new MultiInstanceGuard();
         var guardOk = guard.Acquire();
 
@@ -73,6 +85,35 @@ public partial class App : Application
         await _vm.LoadAvatarsAsync(vault.Accounts.Select(a => a.UserId));
         await _vm.RunStartupTasksAsync();
         _ = CheckForUpdatesAsync(settings, e.Args.Contains("--password-vault"), window);
+    }
+
+    /// <summary>Launched as the Roblox protocol handler: make sure the client is installed, apply
+    /// FastFlags, and start it with the launch arguments carried in the URI.</summary>
+    private async Task HandleProtocolLaunchAsync(string uri)
+    {
+        try
+        {
+            var settings = AppSettings.Load();
+            Services.Theme.ApplyTheme(settings.Theme, settings.AccentColor);
+
+            var launcher = new Core.Bootstrapper.BootstrapLauncher();
+            var player = await new DialogService().EnsureRobloxClientAsync(launcher);
+            if (player is null) return; // user cancelled the download
+
+            FastFlags.Sync(settings.FastFlags, settings.OptimizeClient, settings.OptimizeFpsCap);
+
+            var args = Core.Bootstrapper.BootstrapLauncher.ToPlayerArgs(uri);
+            Process.Start(new ProcessStartInfo(player, args)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(player)!,
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Method couldn't launch Roblox:\n" + ex.Message, "Method",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     /// <summary>Carries over data (vault, settings, logs, browser profiles) from the old "AltManager"

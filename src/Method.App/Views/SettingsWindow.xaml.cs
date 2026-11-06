@@ -33,6 +33,7 @@ public partial class SettingsWindow : Window
         BuiltInLauncher.IsChecked = _s.UseBuiltInLauncher;
         OptimizeClient.IsChecked = _s.OptimizeClient;
         FpsCap.Text = _s.OptimizeFpsCap.ToString();
+        RefreshDefaultHandlerButton();
         ParallelBrowser.IsChecked = _s.ParallelBrowserTasks;
         Streamer.IsChecked = _s.StreamerMode;
         ConfirmCopy.IsChecked = _s.ConfirmBeforeCopyPassword;
@@ -130,6 +131,33 @@ public partial class SettingsWindow : Window
     private void RegenToken_Click(object sender, RoutedEventArgs e) =>
         ApiToken.Text = Services.LocalApiServer.NewToken();
 
+    private void FastFlags_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new FastFlagsWindow(_s.FastFlags) { Owner = this };
+        if (win.ShowDialog() == true && win.Result is { } flags)
+            _s.FastFlags = flags;
+    }
+
+    private void RefreshDefaultHandlerButton() =>
+        DefaultHandlerButton.Content = Services.ProtocolHandler.IsRegistered()
+            ? "Restore the default Roblox launcher"
+            : "Make Method the default Roblox launcher";
+
+    private void DefaultHandler_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (Services.ProtocolHandler.IsRegistered()) Services.ProtocolHandler.Unregister();
+            else Services.ProtocolHandler.Register();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Couldn't change the Roblox launcher setting: " + ex.Message, "Method",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        RefreshDefaultHandlerButton();
+    }
+
     private void Save_Click(object sender, RoutedEventArgs e)
     {
         var launchOnStartup = LaunchOnStartup.IsChecked == true;
@@ -171,9 +199,9 @@ public partial class SettingsWindow : Window
             : Services.Theme.DefaultAccent;
         _s.GlassFrost = (int)FrostSlider.Value;
         _s.Save();
-        // Apply the low-resource FFlags immediately so turning the mode off un-caps normal play now,
-        // not only on the next launch from the manager.
-        Method.Core.Launch.ClientOptimizer.SyncFFlags(_s.OptimizeClient, _s.OptimizeFpsCap);
+        // Apply FastFlags (custom + low-resource) immediately so changes take effect for normal play
+        // now, not only on the next launch from the manager.
+        Method.Core.Launch.FastFlags.Sync(_s.FastFlags, _s.OptimizeClient, _s.OptimizeFpsCap);
         DialogResult = true;
     }
 

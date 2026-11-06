@@ -54,10 +54,6 @@ public sealed class LaunchEngine
     {
         options ??= new LaunchOptions();
 
-        // Sync the FPS-cap / low-graphics FFlags to the current setting before the client starts
-        // (Roblox reads them at launch). Clears them again when low-resource mode is off.
-        ClientOptimizer.SyncFFlags(options.OptimizeClient, options.FpsCap);
-
         if (!_guard.IsActive && _tracker.Active.Count > 0)
             progress?.Report(new(account, LaunchStage.Starting,
                 "Multi-instance guard is not active; this launch may replace the running client."));
