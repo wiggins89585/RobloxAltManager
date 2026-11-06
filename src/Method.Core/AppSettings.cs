@@ -64,6 +64,7 @@ public sealed class AppSettings
     /// <summary>Relaunch a client back into its game if it closes unexpectedly (not when you close it).</summary>
     public bool AutoRejoin { get; set; }
     public bool AutoReloginExpired { get; set; }   // after validating, offer to re-login expired accounts that have a saved password
+    public bool UseBuiltInLauncher { get; set; } = true;  // Method installs/launches the Roblox client itself (custom bootstrapper)
     public bool OptimizeClient { get; set; }        // low-resource mode: cap FPS + lowest graphics + below-normal priority + EcoQoS
     public int OptimizeFpsCap { get; set; } = 20;    // FPS cap used in low-resource mode (0 = uncapped)
     /// <summary>Run bulk logins and group joins in simultaneous windows instead of one at a time.</summary>

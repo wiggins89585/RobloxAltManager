@@ -55,6 +55,9 @@ public interface IDialogService
     void OpenActivityLog(System.Collections.ObjectModel.ObservableCollection<ViewModels.ActivityEntry> activity);
     /// <summary>Opens the scheduled-launches manager (modal); save is called after each change.</summary>
     void OpenSchedules(List<LaunchSchedule> schedules, IEnumerable<string> groups, Action save);
+    /// <summary>Makes sure the Roblox client is installed (showing a progress window if it must download),
+    /// and returns the player exe path. Null if the install failed or was cancelled.</summary>
+    Task<string?> EnsureRobloxClientAsync(Core.Bootstrapper.BootstrapLauncher launcher);
 }
 
 /// <param name="Cookie">Captured cookie, or null.</param>
@@ -203,6 +206,40 @@ public sealed class DialogService : IDialogService
     {
         var dlg = new Microsoft.Win32.SaveFileDialog { Title = title, FileName = defaultName, Filter = filter, OverwritePrompt = true };
         return dlg.ShowDialog(Owner) == true ? dlg.FileName : null;
+    }
+
+    public async Task<string?> EnsureRobloxClientAsync(Core.Bootstrapper.BootstrapLauncher launcher)
+    {
+        // Already installed? Launch straight away with no window.
+        try
+        {
+            if (await launcher.PlayerPathIfReadyAsync(CancellationToken.None) is { } ready)
+                return ready;
+        }
+        catch (Exception ex)
+        {
+            Error("Couldn't check the Roblox version: " + ex.Message);
+            return null;
+        }
+
+        // Needs a download — show progress.
+        var win = new BootstrapWindow { Owner = Owner };
+        string? result = null;
+        win.Loaded += async (_, _) =>
+        {
+            var progress = new Progress<Core.Bootstrapper.BootstrapProgress>(win.Update);
+            try
+            {
+                result = await launcher.InstallPendingAsync(progress, CancellationToken.None);
+                win.DialogResult = true;
+            }
+            catch (Exception ex)
+            {
+                win.ShowError(ex.Message);
+            }
+        };
+        win.ShowDialog();
+        return result;
     }
 
     public void OpenRobloxBrowser(string cookie, string profileKey, string label, long userId, string? proxy = null) =>

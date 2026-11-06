@@ -22,6 +22,9 @@ public sealed class LaunchOptions
     public bool OptimizeClient { get; init; }
     /// <summary>FPS cap used in low-resource mode; 0 = uncapped.</summary>
     public int FpsCap { get; init; } = 20;
+    /// <summary>When set, Method launches this RobloxPlayerBeta.exe directly (its built-in launcher)
+    /// instead of invoking the roblox-player: protocol handler.</summary>
+    public string? PlayerExePath { get; init; }
 }
 
 /// <summary>
@@ -86,13 +89,36 @@ public sealed class LaunchEngine
         await _launchLock.WaitAsync(ct);
         try
         {
-            var before = ProcessTracker.Snapshot();
             var uri = ProtocolUriBuilder.Build(ticket, target, ProtocolUriBuilder.NewBrowserTrackerId());
-
             progress?.Report(new(account, LaunchStage.Starting));
-            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
 
-            var tp = await _tracker.ClaimNewProcessAsync(before, account.Id, account.Label, options.ProcessDetectTimeout, ct);
+            TrackedProcess? tp;
+            if (!string.IsNullOrEmpty(options.PlayerExePath) && File.Exists(options.PlayerExePath))
+            {
+                // Method's own launcher: start RobloxPlayerBeta.exe directly, so we get its PID without
+                // the snapshot/claim dance and don't depend on an external protocol handler.
+                var args = Bootstrapper.BootstrapLauncher.ToPlayerArgs(uri);
+                var psi = new ProcessStartInfo(options.PlayerExePath, args)
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = Path.GetDirectoryName(options.PlayerExePath)!,
+                };
+                var proc = Process.Start(psi);
+                if (proc is null)
+                {
+                    progress?.Report(new(account, LaunchStage.Failed, "Could not start RobloxPlayerBeta.exe."));
+                    return null;
+                }
+                tp = _tracker.Track(proc.Id, account.Id, account.Label);
+            }
+            else
+            {
+                // Fall back to the OS protocol handler (Roblox's own launcher / Bloxstrap).
+                var before = ProcessTracker.Snapshot();
+                Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
+                tp = await _tracker.ClaimNewProcessAsync(before, account.Id, account.Label, options.ProcessDetectTimeout, ct);
+            }
+
             if (tp is null)
             {
                 progress?.Report(new(account, LaunchStage.Failed,

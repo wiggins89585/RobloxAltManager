@@ -30,6 +30,26 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
     private DispatcherTimer? _clipboardClear;
     private CancellationTokenSource? _launchCts;
     private readonly LocalApiServer _localApi;
+    private readonly Core.Bootstrapper.BootstrapLauncher _bootstrap = new();
+
+    /// <summary>For interactive launches: makes sure the Roblox client is ready (built-in launcher),
+    /// showing the download window if needed. Returns (proceed, playerExePath). playerExePath is null
+    /// in protocol mode. proceed is false only when the user cancelled or the install failed.</summary>
+    private async Task<(bool Proceed, string? PlayerPath)> ResolveLauncherAsync()
+    {
+        if (!_settings.UseBuiltInLauncher) return (true, null);
+        var player = await _dialogs.EnsureRobloxClientAsync(_bootstrap);
+        return player is null ? (false, null) : (true, player);
+    }
+
+    /// <summary>For non-interactive launches (API, auto-rejoin): the player path only if the latest
+    /// client is already installed, with no download window. Null falls back to the protocol handler.</summary>
+    private async Task<string?> ReadyPlayerPathAsync()
+    {
+        if (!_settings.UseBuiltInLauncher) return null;
+        try { return await _bootstrap.PlayerPathIfReadyAsync(CancellationToken.None); }
+        catch { return null; }
+    }
 
     public ObservableCollection<string> Presets { get; } = new();
     /// <summary>Status-column filter: "All", "Valid", "Expired", "Banned", "Unchecked".</summary>
@@ -1480,6 +1500,9 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
         foreach (var a in accounts) { _lastTarget[a.Model.Id] = target; _userClosed.Remove(a.Model.Id); }
         RecordGameHistory(new[] { target.PlaceId });
 
+        var (proceed, player) = await ResolveLauncherAsync();
+        if (!proceed) { StatusMessage = "Launch cancelled."; return; }
+
         IsLaunching = true;
         _launchCts = new CancellationTokenSource();
         var progress = new Progress<LaunchProgress>(p =>
@@ -1490,7 +1513,7 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
         try
         {
             await _engine.LaunchBatchAsync(accounts.Select(a => a.Model).ToList(), target,
-                new LaunchOptions { StaggerDelay = TimeSpan.FromSeconds(Math.Max(0, StaggerSeconds)), OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap }, progress, _launchCts.Token);
+                new LaunchOptions { StaggerDelay = TimeSpan.FromSeconds(Math.Max(0, StaggerSeconds)), OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap, PlayerExePath = player }, progress, _launchCts.Token);
         }
         finally
         {
@@ -1704,7 +1727,7 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
         try
         {
             await _engine.LaunchBatchAsync(accounts.Select(a => a.Model).ToList(), a => targets[a.Id],
-                new LaunchOptions { StaggerDelay = TimeSpan.FromSeconds(Math.Max(0, StaggerSeconds)), OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap },
+                new LaunchOptions { StaggerDelay = TimeSpan.FromSeconds(Math.Max(0, StaggerSeconds)), OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap, PlayerExePath = await ReadyPlayerPathAsync() },
                 progress, _launchCts.Token);
         }
         catch { /* logged via progress; API already acknowledged */ }
@@ -1822,6 +1845,9 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
         // Remember each account's target and treat this as intentional, so auto-rejoin applies on a later crash.
         foreach (var kv in targets) { _lastTarget[kv.Key] = kv.Value; _userClosed.Remove(kv.Key); }
 
+        var (proceed, player) = await ResolveLauncherAsync();
+        if (!proceed) { StatusMessage = "Launch cancelled."; return; }
+
         IsLaunching = true;
         _launchCts = new CancellationTokenSource();
         var progress = new Progress<LaunchProgress>(p =>
@@ -1837,7 +1863,7 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
         {
             await _engine.LaunchBatchAsync(
                 accounts.Select(a => a.Model).ToList(), a => targets[a.Id],
-                new LaunchOptions { StaggerDelay = TimeSpan.FromSeconds(Math.Max(0, StaggerSeconds)), OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap },
+                new LaunchOptions { StaggerDelay = TimeSpan.FromSeconds(Math.Max(0, StaggerSeconds)), OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap, PlayerExePath = player },
                 progress, _launchCts.Token);
             StatusMessage = "Batch finished.";
         }
@@ -1954,7 +1980,7 @@ public partial class MainViewModel : ObservableObject, IDisposable, ILocalApiBac
             var v = Accounts.FirstOrDefault(a => a.Model.Id == pr.Account.Id);
             if (v is not null) v.LaunchState = pr.Stage.ToString();
         });
-        try { await _engine.LaunchAsync(vm.Model, target, new LaunchOptions { OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap }, progress); } catch { /* best effort */ }
+        try { await _engine.LaunchAsync(vm.Model, target, new LaunchOptions { OptimizeClient = _settings.OptimizeClient, FpsCap = _settings.OptimizeFpsCap, PlayerExePath = await ReadyPlayerPathAsync() }, progress); } catch { /* best effort */ }
     }
 
     // ---------------- Helpers ----------------

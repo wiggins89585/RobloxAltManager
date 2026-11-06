@@ -42,6 +42,9 @@
             <CheckBox x:Name="ReloginExpired" Content="After checking, offer to re-login expired accounts"
                       ToolTip="Opens a login window for each expired account that has a saved password; you solve any puzzle shown"
                       Margin="0,4,0,0" Foreground="{DynamicResource Fg}"/>
+            <CheckBox x:Name="BuiltInLauncher" Content="Use Method's built-in Roblox launcher"
+                      ToolTip="Method installs, updates and launches the Roblox client itself instead of using the system launcher"
+                      Margin="0,8,0,0" Foreground="{DynamicResource Fg}"/>
             <CheckBox x:Name="OptimizeClient" Content="Low-resource mode — run more accounts at once"
                       ToolTip="Caps FPS and forces lowest graphics, and runs each client at below-normal priority with power throttling, so many clients use far less CPU/GPU"
                       Margin="0,4,0,0" Foreground="{DynamicResource Fg}"/>

@@ -64,6 +64,14 @@ public sealed class ProcessTracker : IDisposable
         return null;
     }
 
+    /// <summary>Binds a PID we started directly (Method's own launcher gives us the PID up front).</summary>
+    public TrackedProcess Track(int pid, Guid accountId, string label)
+    {
+        var tp = new TrackedProcess(pid, accountId, label, DateTimeOffset.Now);
+        if (_tracked.TryAdd(pid, tp)) ProcessStarted?.Invoke(this, tp);
+        return tp;
+    }
+
     public bool IsRunning(Guid accountId) => _tracked.Values.Any(t => t.AccountId == accountId);
 
     public void Kill(int pid)

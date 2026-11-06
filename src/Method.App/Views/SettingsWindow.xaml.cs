@@ -30,6 +30,7 @@ public partial class SettingsWindow : Window
         Interval.Text = _s.AutoValidateIntervalMinutes.ToString();
         AutoRejoin.IsChecked = _s.AutoRejoin;
         ReloginExpired.IsChecked = _s.AutoReloginExpired;
+        BuiltInLauncher.IsChecked = _s.UseBuiltInLauncher;
         OptimizeClient.IsChecked = _s.OptimizeClient;
         FpsCap.Text = _s.OptimizeFpsCap.ToString();
         ParallelBrowser.IsChecked = _s.ParallelBrowserTasks;
@@ -150,6 +151,7 @@ public partial class SettingsWindow : Window
         _s.AutoValidateIntervalMinutes = ParseClamp(Interval.Text, 0, 0, 1440);
         _s.AutoRejoin = AutoRejoin.IsChecked == true;
         _s.AutoReloginExpired = ReloginExpired.IsChecked == true;
+        _s.UseBuiltInLauncher = BuiltInLauncher.IsChecked == true;
         _s.OptimizeClient = OptimizeClient.IsChecked == true;
         _s.OptimizeFpsCap = ParseClamp(FpsCap.Text, _s.OptimizeFpsCap, 0, 240);
         _s.ParallelBrowserTasks = ParallelBrowser.IsChecked == true;
