@@ -1,4 +1,4 @@
-# Roblox Alt Manager (WPF / .NET 8)
+# Method (WPF / .NET 8)
 
 Manage several Roblox accounts you own: import cookies or log in through an embedded browser that renders FunCaptcha properly, browse Roblox with a visible address bar and readable account-manager dark theme while preserving Roblox's own controls, icons, and imagery, keep cookies encrypted at rest, organize accounts with notes and custom groups, and launch many clients at once with staggered starts, PID tracking and window tiling.
 
@@ -8,22 +8,22 @@ Download the Windows x64 package from [GitHub Releases](../../releases/latest). 
 
 Release builds check GitHub Releases at startup and ask before downloading and installing a newer version. The setting is enabled by default and can be changed under **Settings → Updates**. Updates verify the published SHA-256 digest, confirm the installed version before restarting, and require write access to the install folder. Version 1.0.0 cannot update itself; install version 1.0.1 once to enable automatic updates.
 
-Settings also include an option to launch Alt Manager when you sign in to Windows and an option to keep its window on top of other windows.
+Settings also include an option to launch Method when you sign in to Windows and an option to keep its window on top of other windows.
 
 ## Build
 
 Build requirements: Windows 10 1809 or newer and the .NET 8 SDK. Running the app also requires the WebView2 Runtime (already on Windows 11).
 
 ```powershell
-dotnet build RobloxAltManager.sln -c Release
-.\src\AltManager.App\bin\Release\net8.0-windows10.0.19041.0\AltManager.exe
+dotnet build Method.sln -c Release
+.\src\Method.App\bin\Release\net8.0-windows10.0.19041.0\Method.exe
 # Run with --password-vault the first time to use an AES-GCM master password instead of DPAPI
 ```
 
 ## Architecture
 
 ```
-AltManager.Core   (no UI references; unit-testable)
+Method.Core   (no UI references; unit-testable)
 ├─ Models/        Account, LaunchTarget, AuthenticatedUser
 ├─ Vault/         IVaultCipher → DpapiCipher | AesGcmCipher ; AccountVault (atomic JSON store)
 ├─ Roblox/        RobloxApiClient (auth check, CSRF, auth tickets, thumbnails, share links, cookie rotation)
@@ -31,7 +31,7 @@ AltManager.Core   (no UI references; unit-testable)
 │                 LaunchEngine (single + batch), ProcessTracker, WindowArranger
 └─ Native/        Win32 P/Invoke (LibraryImport)
 
-AltManager.App    (WPF, MVVM via CommunityToolkit.Mvvm)
+Method.App    (WPF, MVVM via CommunityToolkit.Mvvm)
 ├─ App.xaml.cs                 composition root: mutex → vault unlock → VM
 ├─ Services/                   WebViewEnvironmentFactory (the CAPTCHA fixes), DialogService
 ├─ ViewModels/                 MainViewModel, AccountViewModel
