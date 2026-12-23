@@ -2251,6 +2251,25 @@ pub fn level(on_top: bool) -> egui::WindowLevel {
     if on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }
 }
 
+/// After Alt Manager updated itself to Method, its startup entry points at this exe. Replaces that
+/// entry with Method's own. False if it belongs to a separate Alt Manager.
+pub fn take_over_startup() -> bool {
+    use windows::Win32::System::Registry::*;
+    use windows::core::w;
+    let (run, name) = (w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("RobloxAltManager"));
+    let (mut text, mut bytes) = ([0u16; 1024], 2048);
+    // SAFETY: `bytes` is the size of `text`, and RegGetValueW always null-terminates.
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, run, name, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut bytes)) };
+    let command = String::from_utf16_lossy(&text).to_lowercase();
+    let ours = std::env::current_exe().is_ok_and(|e| command.starts_with(&format!("\"{}\"", e.display()).to_lowercase()));
+    if r.is_err() || !ours || set_autostart(true).is_err() {
+        return false;
+    }
+    // SAFETY: constant, null-terminated names.
+    let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, run, name) };
+    true
+}
+
 fn set_autostart(on: bool) -> Result<(), String> {
     use windows::Win32::System::Registry::*;
     use windows::core::{HSTRING, w};

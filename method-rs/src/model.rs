@@ -450,7 +450,13 @@ impl Default for Settings {
 impl Settings {
     pub fn load() -> Settings {
         let path = data_dir().join("settings.json");
-        let Ok(bytes) = std::fs::read(&path) else { return Settings::default() };
+        let Ok(bytes) = std::fs::read(&path) else {
+            let old = std::fs::read(data_dir().with_file_name("AltManager").join("settings.json")).ok();
+            let Some(mut s) = old.and_then(|b| Settings::from_alt_manager(&b)) else { return Settings::default() };
+            s.launch_on_windows_startup = s.launch_on_windows_startup && crate::ui::take_over_startup();
+            s.save();
+            return s;
+        };
         serde_json::from_slice(&bytes).unwrap_or_else(|_| {
             // Start with defaults, but keep the unreadable file: the next save would overwrite it.
             let _ = std::fs::rename(&path, path.with_extension("json.bad"));
@@ -458,10 +464,61 @@ impl Settings {
         })
     }
 
+    /// Settings from the older Alt Manager, for the first time Method opens. The names are the same.
+    fn from_alt_manager(bytes: &[u8]) -> Option<Settings> {
+        fn drop_nulls(v: &mut Value) {
+            match v {
+                Value::Object(o) => {
+                    o.retain(|_, v| !v.is_null());
+                    o.values_mut().for_each(drop_nulls);
+                }
+                Value::Array(a) => a.iter_mut().for_each(drop_nulls),
+                _ => {}
+            }
+        }
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let mut v: Value = serde_json::from_slice(bytes).ok()?;
+        drop_nulls(&mut v);
+        let mut s: Settings = serde_json::from_value(v).ok()?;
+        let new = Settings::default();
+        if !crate::theme::THEMES.iter().any(|t| t.0 == s.theme) {
+            (s.theme, s.accent_color) = (new.theme, new.accent_color); // its default theme isn't in Method
+        }
+        (s.window_width, s.window_height) = (0.0, 0.0); // that window was laid out differently
+        // It wrote these to Roblox's folder without a record, and turning them off should remove them.
+        s.tools.written_flags = crate::launch::flags(&s.tools.graphics, s.optimize_client, s.optimize_fps_cap);
+        Some(s)
+    }
+
     pub fn save(&self) {
         // Best effort: losing a preference isn't worth interrupting anyone over.
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let _ = write_atomic(&data_dir().join("settings.json"), &json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_manager_settings() {
+        let id = "d8e705ec-abbd-4a65-a5a3-da727dc50d3d";
+        let old = format!(r##"{{"Theme":"Evergreen","AccentColor":"#35B779","WindowWidth":1114,"AutoRejoin":true,"CustomGroups":["Farm"],"LocalApiToken":null,"CardWidth":165,
+            "Presets":[{{"Name":"P","Game":"5","JobId":null}}],
+            "Schedules":[{{"Id":"{id}","Enabled":true,"Group":"Farm","Game":"5","Time":"08:30","Daily":true,"LastFired":""}}],
+            "GameHistory":[{{"PlaceId":5,"Name":"G","LastPlayed":"0001-01-01T00:00:00+00:00","LaunchCount":3,"Plays":[{{"AccountId":"{id}","Username":"u","Seconds":60.5,"Sessions":2,"LastPlayed":"2026-11-05T21:24:27.1234567+01:00"}}]}}],
+            "Tools":{{"Graphics":{{"Enabled":true,"FpsCap":30}},"Pinned":{{"{id}":{{"X":-5,"Y":1,"Width":800,"Height":600}}}},"MacroSpeed":1,
+                "Setups":[{{"Name":"S","Accounts":[{{"AccountId":"{id}","Label":"u","PlaceId":5,"JobId":null,"LinkCode":null,"Bounds":null}}],"MaxAlts":true}}]}}}}"##);
+        let s = Settings::from_alt_manager(format!("\u{feff}{old}").as_bytes()).unwrap();
+        assert_eq!((s.theme.as_str(), s.accent_color.as_str(), s.window_width, s.auto_rejoin), ("Black & White", "#FFFFFF", 0.0, true));
+        assert_eq!((s.custom_groups.len(), s.presets[0].game.as_str(), s.schedules[0].time.as_str()), (1, "5", "08:30"));
+        assert_eq!((s.game_history[0].launch_count, s.game_history[0].plays[0].sessions), (3, 2));
+        assert_eq!((s.tools.pinned.len(), s.tools.setups[0].accounts[0].place_id, s.tools.setups[0].max_alts), (1, 5, true));
+        assert_eq!(s.tools.written_flags["DFIntTaskSchedulerTargetFps"], 30);
+        assert!(s.tools.rename_windows && !s.tools.hotkeys.is_empty(), "missing settings keep their defaults");
+        assert_eq!(Settings::from_alt_manager(old.replace("Evergreen", "Nord").as_bytes()).unwrap().accent_color, "#35B779");
+        assert!(Settings::from_alt_manager(b"{broken").is_none());
     }
 }
