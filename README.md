@@ -24,6 +24,15 @@ Accounts and settings live in `%LOCALAPPDATA%\Method`. Files written by the old 
 | `web.rs`, `../assets/` | Login, sign-up and browsing windows, each a separate short-lived process |
 | `server.rs` | Local API, off by default |
 | `ui.rs`, `theme.rs` | The window |
+| `update.rs` | Updates from GitHub releases |
+
+## Releasing
+
+1. Raise the version in `method-rs/Cargo.toml`. Updaters only take a higher one.
+2. `scripts/release.ps1` builds into `artifacts/v<version>`, so you can try it first.
+3. Commit, push, then `scripts/release.ps1 -Publish` puts it on the RobloxAltManager releases page. Everyone is offered it from then on.
+
+Each release has two files: the exe for Method's own updater, and a zip that Alt Manager 1.x's updater accepts. Keep the zip for as long as anyone may still have Alt Manager 1.x.
 
 ## Good to know
 

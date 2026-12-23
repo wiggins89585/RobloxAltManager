@@ -156,7 +156,7 @@ impl Api {
         Ok(self.send(s, "GET", url, None)?.ok()?.json())
     }
 
-    fn get_public(&self, url: &str) -> Result<Value, String> {
+    pub fn get_public(&self, url: &str) -> Result<Value, String> {
         self.get(&mut Session::default(), url)
     }
 
@@ -267,6 +267,15 @@ impl Api {
 
     pub fn download(&self, url: &str) -> Option<Vec<u8>> {
         self.direct.get(url).call().ok()?.body_mut().read_to_vec().ok()
+    }
+
+    pub fn download_large(&self, url: &str, time: Duration) -> Result<Vec<u8>, String> {
+        let r = self.direct.get(url).config().timeout_global(Some(time)).build().call();
+        let mut r = r.map_err(|e| e.to_string())?;
+        if !r.status().is_success() {
+            return Err(format!("HTTP {}", r.status().as_u16()));
+        }
+        r.body_mut().with_config().limit(200 << 20).read_to_vec().map_err(|e| e.to_string())
     }
 
     pub fn place_names(&self, s: &mut Session, places: &[i64]) -> HashMap<i64, String> {

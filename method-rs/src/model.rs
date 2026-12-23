@@ -201,6 +201,7 @@ pub struct GameHistory {
 pub struct Settings {
     pub launch_on_windows_startup: bool,
     pub always_on_top: bool,
+    pub auto_update_enabled: bool,
     pub theme: String,
     /// #RRGGBB; replaces the theme's own accent.
     pub accent_color: String,
@@ -415,6 +416,7 @@ impl Default for Settings {
         Settings {
             launch_on_windows_startup: false,
             always_on_top: false,
+            auto_update_enabled: true,
             theme: "Black & White".into(),
             accent_color: "#FFFFFF".into(),
             glass_frost: 45,

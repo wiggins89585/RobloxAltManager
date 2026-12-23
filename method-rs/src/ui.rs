@@ -444,6 +444,16 @@ impl Main {
             }
             self.dialog = Some(Dialog::Confirm { text, button: "Pay", run: Box::new(move |c| c.payout(p)) });
         }
+        if self.dialog.is_none() && let Some(u) = st.update.take() {
+            let mut text = format!("Method {} is out. You have {}. Update now? Method restarts by itself.", u.version, env!("CARGO_PKG_VERSION"));
+            if !st.clients.is_empty() {
+                text += "\n\nYour Roblox clients stay open, but Method won't list or rejoin them afterwards.";
+            }
+            if !u.notes.is_empty() {
+                text += &format!("\n\n{}", u.notes.chars().take(500).collect::<String>());
+            }
+            self.dialog = Some(Dialog::Confirm { text, button: "Update", run: Box::new(move |c| c.install_update(u)) });
+        }
         if let Some(d) = self.dialog.take() {
             let next = self.show_dialog(&ctx, &mut st, d);
             self.dialog = self.dialog.take().or(next);
@@ -1875,8 +1885,17 @@ impl Main {
                     });
                 }
             });
-            ui.add_space(12.0);
-            ui.label(small(concat!("Method ", env!("CARGO_PKG_VERSION"))));
+
+            section(ui, "Updates");
+            if ui.checkbox(&mut st.settings.auto_update_enabled, "Look for a new version when Method opens").changed() {
+                st.settings.save();
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Check now").clicked() {
+                    self.later(|c| c.check_update(true));
+                }
+                ui.label(small(concat!("You have ", env!("CARGO_PKG_VERSION"))));
+            });
         });
     }
 

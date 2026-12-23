@@ -6,6 +6,7 @@ use crate::launch::{self, Speed, Target};
 use crate::memory;
 use crate::model::*;
 use crate::roblox::{self, Api, Check, Server, Session, totp};
+use crate::update::{self, Update};
 use crate::vault::{OpenError, Secret, Vault};
 use crate::web::{self, End, Job, Kind};
 use chrono::{DateTime, Local, Utc};
@@ -153,6 +154,8 @@ pub struct State {
     pub servers: Loading<(Vec<Server>, String)>,
     pub funds: String,
     pub payout: Option<Payout>,
+    /// A new version to ask the user about.
+    pub update: Option<Update>,
     pub api_error: Option<String>,
     /// The Discord profile's state, for the Client tools page.
     pub discord: String,
@@ -325,6 +328,7 @@ impl Core {
             servers: None,
             funds: String::new(),
             payout: None,
+            update: None,
             api_error: None,
             discord: String::new(),
             watching: None,
@@ -354,6 +358,9 @@ impl Core {
             }
         });
         core.apply_server_settings();
+        if core.lock().settings.auto_update_enabled {
+            core.check_update(false);
+        }
         let c = core.clone();
         std::thread::spawn(move || c.ticker());
         input::start(core.clone());
@@ -1029,6 +1036,56 @@ impl Core {
             if let Some(from) = rfd::FileDialog::new().add_filter("Vault backup", &["json"]).pick_file() {
                 c.import_vault(&from);
             }
+        });
+    }
+
+    // ---------- Updates ----------
+
+    /// Offers a newer version if there is one. `asked` also reports when there isn't.
+    pub fn check_update(self: &Arc<Self>, asked: bool) {
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let found = update::check(&c.api);
+            let mut st = c.lock();
+            match found {
+                Ok(Some(u)) => st.update = Some(u),
+                Ok(None) if asked => st.messages.push("You have the newest version.".into()),
+                Err(e) if asked => st.messages.push(format!("Couldn't check for updates: {e}.")),
+                Ok(None) => {}
+                Err(e) => st.log(true, format!("Couldn't check for updates: {e}.")),
+            }
+            c.ctx.request_repaint();
+        });
+    }
+
+    /// Downloads the update, swaps the exe and restarts.
+    pub fn install_update(self: &Arc<Self>, u: Update) {
+        self.job("Downloading the update", move |c| {
+            c.say(format!("Downloading version {}…", u.version));
+            let new = update::download(&c.api, &u);
+            let mut st = c.lock();
+            st.status.clear();
+            if c.cancelled() {
+                return;
+            }
+            let ready = if st.launching { Err("clients are being launched. Try again when that's done".into()) } else { new };
+            let started = ready.and_then(|new| {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                update::swap(&exe, &new)?;
+                std::process::Command::new(&exe).spawn().map_err(|e| {
+                    let _ = std::fs::rename(exe.with_extension("old"), &exe);
+                    format!("the new version didn't start: {e}")
+                })
+            });
+            if let Err(e) = started {
+                let text = format!("Method wasn't updated: {e}.");
+                st.log(true, text.clone());
+                st.messages.push(text);
+                return;
+            }
+            st.save();
+            st.shut_down();
+            std::process::exit(0); // still holding the lock, so nothing else can save
         });
     }
 

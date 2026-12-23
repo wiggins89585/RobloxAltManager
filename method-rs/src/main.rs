@@ -11,6 +11,7 @@ mod roblox;
 mod server;
 mod theme;
 mod ui;
+mod update;
 mod vault;
 mod web;
 
@@ -38,6 +39,7 @@ fn main() {
         return;
     }
 
+    update::clean_up();
     let multi = launch::hold_singleton(); // before anything can start a client
     let settings = model::Settings::load();
     let want_password = std::env::args().any(|a| a == "--password-vault");
