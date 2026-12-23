@@ -15,6 +15,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const SORTS: [&str; 8] = ["Default", "Name", "Robux (high)", "Robux (low)", "Newest", "Oldest", "Status", "Manual"];
@@ -311,6 +312,8 @@ pub struct Main {
     columns: usize,
     pictures: HashMap<u32, TextureHandle>,
     live: bool,
+    /// The status text and when it appeared.
+    said: (String, Instant),
     /// No normal Roblox install was found, so FFlags from here have no effect.
     no_flags: bool,
     preset: String,
@@ -342,6 +345,7 @@ impl Main {
             columns: 0,
             pictures: HashMap::new(),
             live: true,
+            said: (String::new(), Instant::now()),
             no_flags: false,
             preset: String::new(),
             game_open: None,
@@ -377,7 +381,7 @@ impl Main {
             }
         }
         let watching = self.page == Page::Monitor && self.live && !st.locked && !st.settings.streamer_mode;
-        st.watching = watching.then(std::time::Instant::now);
+        st.watching = watching.then(Instant::now);
         self.pictures.retain(|pid, _| watching && st.clients.iter().any(|c| c.pid == *pid));
         // Remembered for next time, but not the size it has while minimized or maximized.
         let size = ctx.input(|i| i.viewport().inner_rect.filter(|_| !i.viewport().maximized.unwrap_or(false)));
@@ -536,9 +540,18 @@ impl Main {
     }
 
     fn status_bar(&mut self, ui: &mut Ui, st: &mut State) {
+        // Messages go away by themselves, but progress stays for as long as the job runs.
+        const SHOWN: Duration = Duration::from_secs(6);
+        if st.job.is_some() || st.status != self.said.0 {
+            self.said = (st.status.clone(), Instant::now());
+        } else if self.said.1.elapsed() >= SHOWN {
+            st.status.clear();
+            self.said.0.clear();
+        }
         if st.job.is_none() && st.status.is_empty() {
             return;
         }
+        ui.ctx().request_repaint_after(SHOWN);
         let frame = Frame::new().fill(pal().panel).inner_margin(Margin::symmetric(14, 4));
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1675,7 +1688,7 @@ impl Main {
             }
         });
         ui.add_space(6.0);
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
 
         let all = ui.available_width() - 6.0;
         let across = ((all / 260.0) as usize).max(1);

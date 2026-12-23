@@ -480,8 +480,8 @@ impl Core {
             let n = |k| count.get(k).copied().unwrap_or(0);
             let text = format!("Checked: {} valid, {} expired, {} banned, {} failed.", n("valid"), n("expired"), n("banned"), n("failed"));
             let mut st = c.lock();
-            st.log(n("expired") + n("banned") + n("failed") > 0, text.clone());
-            st.status = text;
+            st.log(n("expired") + n("banned") + n("failed") > 0, text);
+            st.status.clear();
         });
     }
 
