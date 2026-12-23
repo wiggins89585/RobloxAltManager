@@ -245,6 +245,17 @@ impl State {
         &mut all[i]
     }
 
+    fn recent_games(&self) -> Vec<Game> {
+        let game = |g: &GameHistory| Game {
+            place: g.place_id,
+            name: if g.name.is_empty() { format!("Place {}", g.place_id) } else { g.name.clone() },
+            playing: 0,
+            liked: None,
+            last_played: Some(g.last_played),
+        };
+        self.settings.game_history.iter().map(game).collect()
+    }
+
     pub fn close_client(&mut self, pid: u32) {
         if let Some(c) = self.clients.iter_mut().find(|c| c.pid == pid) {
             c.closing = true;
@@ -950,14 +961,24 @@ impl Core {
 
     pub fn find_games(self: &Arc<Self>, query: String) {
         let mut st = self.lock();
-        (st.games, st.games_for) = (None, query.clone());
+        let recent = if query.is_empty() { st.recent_games() } else { vec![] };
+        // The user's own games need no waiting for Roblox.
+        st.games = (!recent.is_empty()).then(|| Ok(vec![("Recently played".into(), recent)]));
+        st.games_for = query.clone();
         drop(st);
         let c = self.clone();
         std::thread::spawn(move || {
             let r = c.api.games(&query);
             let mut st = c.lock();
             if st.games_for == query {
-                st.games = Some(r);
+                match (&mut st.games, r) {
+                    (Some(Ok(shown)), Ok(charts)) => {
+                        shown.truncate(1); // two quick searches can both get here
+                        shown.extend(charts);
+                    }
+                    (Some(Ok(_)), Err(e)) => st.status = format!("Couldn't load Roblox's charts: {e}"),
+                    (games, r) => *games = Some(r),
+                }
             }
             drop(st);
             c.ctx.request_repaint();

@@ -48,6 +48,8 @@ pub struct Game {
     pub playing: i64,
     /// Percent of votes that are likes.
     pub liked: Option<i64>,
+    /// Set for games from the user's own history, which have no counts.
+    pub last_played: Option<DateTime<Utc>>,
 }
 
 struct Reply {
@@ -507,6 +509,7 @@ fn games<'a>(all: impl IntoIterator<Item = &'a Value>) -> Vec<Game> {
             name: g["name"].as_str()?.into(),
             playing: g["playerCount"].as_i64().unwrap_or(0),
             liked: (up + down > 0).then(|| up * 100 / (up + down)),
+            last_played: None,
         })
     };
     all.into_iter().filter_map(game).filter(|g| seen.insert(g.place)).collect()

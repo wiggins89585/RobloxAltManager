@@ -2112,7 +2112,8 @@ impl Main {
                         None => { ui.spinner(); }
                         Some(Err(e)) => { ui.colored_label(RED, e); }
                         Some(Ok(lists)) => {
-                            if lists.len() > 1 {
+                            // A search is one unnamed list.
+                            if lists.first().is_some_and(|l| !l.0.is_empty()) {
                                 ui.horizontal_wrapped(|ui| {
                                     for (i, (name, _)) in lists.iter().enumerate() {
                                         ui.selectable_value(list, i, name);
@@ -2152,7 +2153,10 @@ impl Main {
                                                 ui.add_space(3.0);
                                                 ui.add(egui::Label::new(RichText::new(&g.name).font(strong(13.5))).truncate());
                                                 let liked = g.liked.map_or(String::new(), |p| format!(", {p}% liked"));
-                                                ui.label(small(format!("{} playing{liked}", thousands(g.playing))));
+                                                ui.label(small(match g.last_played {
+                                                    Some(t) => format!("Last played {}", ago(Some(t))),
+                                                    None => format!("{} playing{liked}", thousands(g.playing)),
+                                                }));
                                             });
                                         });
                                     });
