@@ -674,10 +674,18 @@ impl Core {
     pub fn browser_login(self: &Arc<Self>, group: String) {
         self.job("Waiting for login", move |c| {
             let r = web::run(&Job::login("", "", ""), &c.cancel_job).and_then(|o| match o.end {
-                End::SignedIn => c.add(&o.cookie, &group, None).map(|()| "Account added.".into()),
-                _ => Ok("Login window closed.".into()),
+                End::SignedIn => c.add(&o.cookie, &group, None).map(|()| "Account added."),
+                _ => Ok("Login window closed."),
             });
-            c.say(r.unwrap_or_else(|e| format!("Login failed: {e}.")));
+            match r {
+                Ok(text) => c.say(text),
+                Err(e) => {
+                    let text = format!("The login wasn't saved: {e}.");
+                    let mut st = c.lock();
+                    st.log(true, text.clone());
+                    st.messages.push(text);
+                }
+            }
         });
     }
 

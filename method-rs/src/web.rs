@@ -6,6 +6,7 @@ use crate::roblox::{Api, COOKIE, Session, parse_proxy, totp};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
@@ -124,6 +125,37 @@ fn captured(web: &WebView) -> Option<String> {
     all.into_iter().find(|c| c.name() == COOKIE && !c.value().is_empty()).map(|c| c.value().to_owned())
 }
 
+/// Brings over what makes Roblox recognise this browser from the older Alt Manager's profile, once.
+/// The rest of that profile is cache.
+fn adopt_profile(old: &Path, new: &Path) -> std::io::Result<()> {
+    fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let to = to.join(e.file_name());
+            if e.file_type()?.is_dir() { copy_dir(&e.path(), &to)? } else { std::fs::copy(e.path(), to).map(drop)? }
+        }
+        Ok(())
+    }
+    let done = new.join("from-alt-manager");
+    let (old, new) = (old.join("EBWebView"), new.join("EBWebView"));
+    if done.exists() || !old.exists() {
+        return Ok(());
+    }
+    // The cookies only open with the key in Local State, so it's both or neither.
+    const COOKIES: &str = "Default/Network/Cookies";
+    let (cookies, key) = (std::fs::read(old.join(COOKIES))?, std::fs::read(old.join("Local State"))?);
+    std::fs::create_dir_all(new.join("Default/Network"))?;
+    std::fs::write(new.join(COOKIES), cookies)?;
+    std::fs::write(new.join("Local State"), key)?;
+    for d in ["Default/Local Storage", "Default/IndexedDB"] {
+        if !new.join(d).exists() {
+            let _ = copy_dir(&old.join(d), &new.join(d)); // helpful, but the cookies are what matters
+        }
+    }
+    std::fs::write(done, "")
+}
+
 enum Msg {
     Page(String),
     Open(String),
@@ -155,10 +187,13 @@ pub fn child() {
         .build(&events)
         .expect("create window");
 
-    let mut dir = data_dir().join("WebView2");
-    if !job.profile.is_empty() {
-        dir = dir.join("profiles").join(&job.profile);
-    }
+    let profile = |app: std::path::PathBuf| {
+        let dir = app.join("WebView2");
+        if job.profile.is_empty() { dir } else { dir.join("profiles").join(&job.profile) }
+    };
+    let dir = profile(data_dir());
+    // Fails while Alt Manager has that browser open; the next window tries again.
+    let _ = adopt_profile(&profile(data_dir().with_file_name("AltManager")), &dir);
     // These keep Roblox's verification puzzle working: WebGL even on blocklisted GPUs, VMs and
     // remote desktop, and unpartitioned storage for its cross-site iframe.
     let mut args = String::from(
@@ -424,6 +459,35 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adopts_an_old_profile_once() {
+        let dir = std::env::temp_dir().join(format!("method-profile-{}", uuid::Uuid::new_v4()));
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        let put = |p: &Path, s: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, s).unwrap();
+        };
+        let cookies = new.join("EBWebView/Default/Network/Cookies");
+        adopt_profile(&old, &new).unwrap();
+        assert!(!new.exists(), "nothing to adopt");
+
+        put(&old.join("EBWebView/Default/Network/Cookies"), "old");
+        assert!(adopt_profile(&old, &new).is_err() && !cookies.exists(), "no cookies without their key");
+        put(&old.join("EBWebView/Local State"), "key");
+        put(&old.join("EBWebView/Default/Local Storage/leveldb/1.log"), "x");
+        put(&old.join("EBWebView/Default/Cache/big"), "x");
+        put(&cookies, "from 2.4.1");
+        adopt_profile(&old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(&cookies).unwrap(), "old");
+        assert!(new.join("EBWebView/Local State").exists() && new.join("EBWebView/Default/Local Storage/leveldb/1.log").exists());
+        assert!(!new.join("EBWebView/Default/Cache").exists());
+
+        put(&cookies, "newer");
+        adopt_profile(&old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(&cookies).unwrap(), "newer");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn only_real_roblox_hosts_are_trusted() {

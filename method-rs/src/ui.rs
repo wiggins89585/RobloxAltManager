@@ -690,7 +690,18 @@ impl Main {
     }
 
     fn presets(&mut self, ui: &mut Ui, st: &mut State) {
-        ui.menu_button("Presets", |ui| {
+        let g = &st.panel;
+        let loaded = |p: &&Preset| {
+            [&p.game, &p.job_id, &p.private_server_access_code, &p.private_server_link_code] == [&g.game, &g.job_id, &g.access_code, &g.link_code]
+        };
+        // Two presets can hold the same game, so the one picked goes first.
+        let all = &st.settings.presets;
+        let on = all.iter().filter(loaded).find(|p| p.name == self.preset).or_else(|| all.iter().find(loaded));
+        let label = on.map_or("Presets".into(), |p| {
+            let short: String = p.name.chars().take(20).collect();
+            format!("Preset: {short}{}", if short == p.name { "" } else { "…" })
+        });
+        ui.menu_button(label, |ui| {
             for p in &st.settings.presets {
                 if ui.selectable_label(self.preset == p.name, &p.name).clicked() {
                     self.preset.clone_from(&p.name);
