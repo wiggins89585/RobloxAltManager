@@ -46,6 +46,7 @@ enum Dialog {
     Payout { ids: Vec<Uuid>, payer: Uuid, group: String, amount: i64 },
     Outfits { id: Uuid },
     Servers { place: i64 },
+    FindGame { text: String, list: usize },
 }
 
 /// The window: a password prompt when the vault has one, then the manager.
@@ -305,6 +306,8 @@ pub struct Main {
     dialog: Option<Dialog>,
     todo: Vec<Todo>,
     avatars: HashMap<i64, TextureHandle>,
+    /// Game pictures by place id; None = asked for.
+    game_icons: HashMap<i64, Option<TextureHandle>>,
     /// Where a shift-click range starts.
     anchor: Option<Uuid>,
     unlock: String,
@@ -339,6 +342,7 @@ impl Main {
             dialog: None,
             todo: vec![],
             avatars: HashMap::new(),
+            game_icons: HashMap::new(),
             anchor: None,
             unlock: String::new(),
             unlock_error: String::new(),
@@ -368,6 +372,10 @@ impl Main {
         for (id, a) in std::mem::take(&mut st.avatars) {
             let image = egui::ColorImage::from_rgba_unmultiplied(a.size, &a.rgba);
             self.avatars.insert(id, ctx.load_texture("avatar", image, Default::default()));
+        }
+        for (id, a) in std::mem::take(&mut st.game_icons) {
+            let image = egui::ColorImage::from_rgba_unmultiplied(a.size, &a.rgba);
+            self.game_icons.insert(id, Some(ctx.load_texture("game", image, Default::default())));
         }
         for (pid, a) in std::mem::take(&mut st.pictures) {
             let Some(a) = a else {
@@ -835,7 +843,8 @@ impl Main {
             });
         });
 
-        ui.horizontal(|ui| {
+        let row = Layout::left_to_right(Align::Center).with_main_wrap(!st.selected.is_empty());
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), ui.spacing().interact_size.y), row, |ui| {
             if st.selected.is_empty() {
                 ui.scope(|ui| {
                     let v = &mut ui.visuals_mut().selection;
@@ -878,6 +887,11 @@ impl Main {
                 }
                 if ui.button("Open browser").clicked() {
                     self.open_browsers(ids.clone());
+                }
+                if ui.button("Find a game").clicked() {
+                    self.game_icons.clear();
+                    self.dialog = Some(Dialog::FindGame { text: String::new(), list: 0 });
+                    self.later(|c| c.find_games(String::new()));
                 }
                 ui.menu_button("More", |ui| self.account_menu(ui, st, &ids, ids[0]));
                 if ui.button("Remove…").clicked() {
@@ -2082,6 +2096,89 @@ impl Main {
                     }
                     close |= ui.button("Cancel").clicked();
                 }
+                Dialog::FindGame { text, list } => {
+                    ui.horizontal(|ui| {
+                        let edit = ui.add_sized([ui.available_width() - 70.0, 24.0], TextEdit::singleline(text).hint_text("Search Roblox games"));
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Search").clicked() || enter {
+                            let query = text.trim().to_owned();
+                            *list = 0;
+                            self.later(move |c| c.find_games(query));
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let mut picked = None;
+                    match &st.games {
+                        None => { ui.spinner(); }
+                        Some(Err(e)) => { ui.colored_label(RED, e); }
+                        Some(Ok(lists)) => {
+                            if lists.len() > 1 {
+                                ui.horizontal_wrapped(|ui| {
+                                    for (i, (name, _)) in lists.iter().enumerate() {
+                                        ui.selectable_value(list, i, name);
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                            let games = lists.get(*list).map_or(&[][..], |l| &l.1);
+                            if games.is_empty() {
+                                ui.label("No games found.");
+                            }
+                            let height = (ctx.content_rect().height() - 190.0).clamp(120.0, 420.0);
+                            ScrollArea::vertical().id_salt(*list).max_height(height).show_rows(ui, 40.0, games.len(), |ui, rows| {
+                                let mut wanted = vec![];
+                                for g in &games[rows] {
+                                    ui.horizontal(|ui| {
+                                        let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                                        match self.game_icons.get(&g.place) {
+                                            Some(Some(t)) => egui::Image::new((t.id(), r.size())).corner_radius(6).paint_at(ui, r),
+                                            icon => {
+                                                ui.painter().rect_filled(r, 6, pal().raised);
+                                                if icon.is_none() {
+                                                    wanted.push(g.place);
+                                                }
+                                            }
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let n = st.selected.len();
+                                            if primary(ui, n > 0 && !st.launching, &format!("Launch {n}")).clicked() {
+                                                picked = Some((g.place, true));
+                                            }
+                                            if ui.button("Use").on_hover_text("Put this game in the launch bar").clicked() {
+                                                picked = Some((g.place, false));
+                                            }
+                                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                                ui.spacing_mut().item_spacing.y = 0.0;
+                                                ui.add_space(3.0);
+                                                ui.add(egui::Label::new(RichText::new(&g.name).font(strong(13.5))).truncate());
+                                                let liked = g.liked.map_or(String::new(), |p| format!(", {p}% liked"));
+                                                ui.label(small(format!("{} playing{liked}", thousands(g.playing))));
+                                            });
+                                        });
+                                    });
+                                }
+                                if !wanted.is_empty() {
+                                    self.game_icons.extend(wanted.iter().map(|&p| (p, None)));
+                                    self.later(move |c| c.load_game_icons(wanted));
+                                }
+                            });
+                        }
+                    }
+                    if let Some((place, launch)) = picked {
+                        st.panel.game = place.to_string();
+                        // These belong to the game that was there before.
+                        st.panel.job_id.clear();
+                        st.panel.access_code.clear();
+                        st.panel.link_code.clear();
+                        if launch {
+                            let ids = self.in_view_order(st, true);
+                            self.later(move |c| c.launch(ids));
+                        }
+                        close = true;
+                    }
+                    ui.add_space(8.0);
+                    close |= ui.button("Cancel").clicked();
+                }
             }
         });
         close |= modal.should_close();
@@ -2126,7 +2223,7 @@ impl Main {
                 let group = group.trim().parse().unwrap_or(0);
                 self.later(move |c| c.check_payout(payer, group, ids, amount));
             }
-            Dialog::Message(_) | Dialog::Outfits { .. } | Dialog::Servers { .. } => {}
+            Dialog::Message(_) | Dialog::Outfits { .. } | Dialog::Servers { .. } | Dialog::FindGame { .. } => {}
         }
         None
     }

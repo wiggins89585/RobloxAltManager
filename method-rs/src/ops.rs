@@ -5,7 +5,7 @@ use crate::input;
 use crate::launch::{self, Speed, Target};
 use crate::memory;
 use crate::model::*;
-use crate::roblox::{self, Api, Check, Server, Session, totp};
+use crate::roblox::{Game, self, Api, Check, Server, Session, totp};
 use crate::update::{self, Update};
 use crate::vault::{OpenError, Secret, Vault};
 use crate::web::{self, End, Job, Kind};
@@ -152,6 +152,11 @@ pub struct State {
     pub messages: Vec<String>,
     pub outfits: Loading<Vec<(i64, String)>>,
     pub servers: Loading<(Vec<Server>, String)>,
+    pub games: Loading<Vec<(String, Vec<Game>)>>,
+    /// What `games` is for, so a slow answer to an older search is dropped.
+    games_for: String,
+    /// Decoded game pictures by place id, waiting for the UI.
+    pub game_icons: Vec<(i64, Avatar)>,
     pub funds: String,
     pub payout: Option<Payout>,
     /// A new version to ask the user about.
@@ -326,6 +331,9 @@ impl Core {
             messages: vec![],
             outfits: None,
             servers: None,
+            games: None,
+            games_for: String::new(),
+            game_icons: vec![],
             funds: String::new(),
             payout: None,
             update: None,
@@ -937,6 +945,34 @@ impl Core {
             let r = c.api.servers(place, &cursor);
             c.lock().servers = Some(r);
             c.ctx.request_repaint();
+        });
+    }
+
+    pub fn find_games(self: &Arc<Self>, query: String) {
+        let mut st = self.lock();
+        (st.games, st.games_for) = (None, query.clone());
+        drop(st);
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let r = c.api.games(&query);
+            let mut st = c.lock();
+            if st.games_for == query {
+                st.games = Some(r);
+            }
+            drop(st);
+            c.ctx.request_repaint();
+        });
+    }
+
+    pub fn load_game_icons(self: &Arc<Self>, places: Vec<i64>) {
+        let c = self.clone();
+        std::thread::spawn(move || {
+            for (id, url) in c.api.game_icons(&places) {
+                if let Some(a) = c.api.download(&url).and_then(|png| decode_png(&png)) {
+                    c.lock().game_icons.push((id, a));
+                    c.ctx.request_repaint();
+                }
+            }
         });
     }
 

@@ -106,6 +106,8 @@ fn host_in(url: &str, domains: &[&str]) -> bool {
     !host.contains('@') && domains.iter().any(|d| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')))
 }
 
+const ROBLOX: &str = "https://www.roblox.com";
+
 fn trusted(url: &str) -> bool {
     url == "about:blank" || host_in(url, &["roblox.com", "arkoselabs.com", "funcaptcha.com"])
 }
@@ -113,15 +115,30 @@ fn trusted(url: &str) -> bool {
 /// Only the session cookie goes: the rest of the profile makes the next login look like a returning
 /// device. Never use Roblox's own logout, which would kill the cookie just captured.
 fn clear_session(web: &WebView) {
-    for c in web.cookies_for_url("https://www.roblox.com").unwrap_or_default() {
-        if matches!(c.name(), COOKIE | "RBXSessionTracker") {
-            let _ = web.delete_cookie(&c);
-        }
+    // Not wry's delete_cookie: it drops the domain's leading dot, so it never matches Roblox's cookies.
+    // SAFETY: plain COM calls on the thread that owns the webview.
+    let cleared = unsafe {
+        web.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_2>()).and_then(|c| c.CookieManager()).and_then(|m| {
+            let (domain, path) = (HSTRING::from(".roblox.com"), HSTRING::from("/"));
+            m.DeleteCookiesWithDomainAndPath(&HSTRING::from("RBXSessionTracker"), &domain, &path)?;
+            m.DeleteCookiesWithDomainAndPath(&HSTRING::from(COOKIE), &domain, &path)
+        })
+    };
+    // The deletion lands a moment later; leaving before it does would keep the login.
+    let start = Instant::now();
+    while cleared.is_ok() && captured(web).is_some() && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
+fn set_session(web: &WebView, value: &str) -> wry::Result<()> {
+    // Two dots because wry drops one; with none the cookie never reaches www.roblox.com.
+    let cookie = Cookie::build((COOKIE, value)).domain("..roblox.com").path("/").secure(true).http_only(true).build();
+    web.set_cookie(&cookie)
+}
+
 fn captured(web: &WebView) -> Option<String> {
-    let all = web.cookies_for_url("https://www.roblox.com").ok()?;
+    let all = web.cookies_for_url(ROBLOX).ok()?;
     all.into_iter().find(|c| c.name() == COOKIE && !c.value().is_empty()).map(|c| c.value().to_owned())
 }
 
@@ -225,9 +242,7 @@ pub fn child() {
 
     clear_session(&web);
     if !job.cookie.is_empty() {
-        let cookie = Cookie::build((COOKIE, std::mem::take(&mut job.cookie)))
-            .domain(".roblox.com").path("/").secure(true).http_only(true).build();
-        web.set_cookie(&cookie).expect("set session cookie");
+        set_session(&web, &std::mem::take(&mut job.cookie)).expect("set session cookie");
     }
     web.load_url(&url).expect("open page");
 
@@ -295,7 +310,6 @@ pub fn child() {
                 username: flow.job.username.clone(),
             };
             clear_session(&web);
-            let _ = web.cookies_for_url("https://www.roblox.com"); // a round trip, so the deletion has landed
             let _ = std::io::stdout().write_all(&serde_json::to_vec(&outcome).expect("plain data"));
         }
         *control = match (done, browsing) {
@@ -459,6 +473,27 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs the WebView2 runtime, like the app. The cookie is a fake and no page is opened.
+    #[test]
+    fn session_reaches_www_and_can_be_cleared() {
+        use tao::platform::windows::EventLoopBuilderExtWindows;
+        let dir = std::env::temp_dir().join(format!("method-session-{}", uuid::Uuid::new_v4()));
+        let events = EventLoopBuilder::<()>::with_user_event().with_any_thread(true).build();
+        let window = WindowBuilder::new().with_visible(false).build(&events).unwrap();
+        let mut context = WebContext::new(Some(dir.clone()));
+        let web = WebViewBuilder::new_with_web_context(&mut context).build(&window).unwrap();
+
+        set_session(&web, "_|WARNING:-fake|_ABC").unwrap();
+        let sent = captured(&web);
+        // The way Roblox itself sets it, after a login.
+        web.set_cookie(&Cookie::build((COOKIE, "from-roblox")).domain("..roblox.com").path("/").secure(true).build()).unwrap();
+        clear_session(&web);
+        let left = captured(&web);
+        drop((web, context, window));
+        let _ = std::fs::remove_dir_all(&dir); // the browser may still be letting go of it
+        assert_eq!((sent.as_deref(), left), (Some("_|WARNING:-fake|_ABC"), None));
+    }
 
     #[test]
     fn adopts_an_old_profile_once() {

@@ -42,6 +42,14 @@ pub struct Server {
     pub ping: Option<i64>,
 }
 
+pub struct Game {
+    pub place: i64,
+    pub name: String,
+    pub playing: i64,
+    /// Percent of votes that are likes.
+    pub liked: Option<i64>,
+}
+
 struct Reply {
     status: u16,
     headers: http::HeaderMap,
@@ -309,6 +317,25 @@ impl Api {
         Ok((servers.collect(), r["nextPageCursor"].as_str().unwrap_or("").into()))
     }
 
+    /// Games matching `query` as one unnamed list, or Roblox's charts by name when it's empty.
+    pub fn games(&self, query: &str) -> Result<Vec<(String, Vec<Game>)>, String> {
+        let (id, q) = (uuid::Uuid::new_v4(), crate::launch::escape(query));
+        if query.is_empty() {
+            let r = self.get_public(&format!("https://apis.roblox.com/explore-api/v1/get-sorts?sessionId={id}&device=computer&country=all"))?;
+            let sorts = list(&r["sorts"]).iter();
+            Ok(sorts.map(|s| (s["sortDisplayName"].as_str().unwrap_or("").into(), games(list(&s["games"])))).filter(|s| !s.1.is_empty()).collect())
+        } else {
+            let r = self.get_public(&format!("https://apis.roblox.com/search-api/omni-search?searchQuery={q}&sessionId={id}&pageToken=&pageType=all"))?;
+            Ok(vec![(String::new(), games(list(&r["searchResults"]).iter().flat_map(|g| list(&g["contents"]))))])
+        }
+    }
+
+    pub fn game_icons(&self, places: &[i64]) -> Vec<(i64, String)> {
+        let ids = places.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let r = self.get_public(&format!("https://thumbnails.roblox.com/v1/places/gameicons?placeIds={ids}&size=50x50&format=Png"));
+        list(&r.unwrap_or_default()["data"]).iter().filter_map(|t| Some((t["targetId"].as_i64()?, t["imageUrl"].as_str()?.into()))).collect()
+    }
+
     /// None if Roblox wouldn't say.
     pub fn in_group(&self, user: i64, group: i64) -> Option<bool> {
         let r = self.get_public(&format!("https://groups.roblox.com/v2/users/{user}/groups/roles")).ok()?;
@@ -471,6 +498,20 @@ fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
+fn games<'a>(all: impl IntoIterator<Item = &'a Value>) -> Vec<Game> {
+    let mut seen = std::collections::HashSet::new();
+    let game = |g: &Value| {
+        let (up, down) = (g["totalUpVotes"].as_i64().unwrap_or(0), g["totalDownVotes"].as_i64().unwrap_or(0));
+        Some(Game {
+            place: g["rootPlaceId"].as_i64().filter(|&p| p > 0)?,
+            name: g["name"].as_str()?.into(),
+            playing: g["playerCount"].as_i64().unwrap_or(0),
+            liked: (up + down > 0).then(|| up * 100 / (up + down)),
+        })
+    };
+    all.into_iter().filter_map(game).filter(|g| seen.insert(g.place)).collect()
+}
+
 fn user(v: &Value) -> Option<User> {
     let name = v["name"].as_str()?.to_owned();
     Some(User { id: v["id"].as_i64()?, display: v["displayName"].as_str().unwrap_or(&name).into(), name })
@@ -579,6 +620,18 @@ pub fn totp(secret: &str, unix: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_games() {
+        let found = json!([
+            { "rootPlaceId": 5, "name": "A", "playerCount": 7, "totalUpVotes": 3, "totalDownVotes": 1 },
+            { "rootPlaceId": 5, "name": "A again" },
+            { "name": "a person, not a game" },
+            { "rootPlaceId": 6, "name": "New" },
+        ]);
+        let got: Vec<_> = games(list(&found)).into_iter().map(|g| (g.place, g.name, g.playing, g.liked)).collect();
+        assert_eq!(got, [(5, "A".into(), 7, Some(75)), (6, "New".into(), 0, None)]);
+    }
 
     #[test]
     fn webhook_links() {
