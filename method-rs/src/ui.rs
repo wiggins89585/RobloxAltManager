@@ -25,6 +25,13 @@ const STATUSES: [&str; 5] = ["All", "Valid", "Expired", "Banned", "Unchecked"];
 type Todo = Box<dyn FnOnce(&Arc<Core>)>;
 
 #[derive(PartialEq, Clone, Copy)]
+enum Find {
+    Short(u32),
+    RealWords,
+    MadeUpWords,
+}
+
+#[derive(PartialEq, Clone, Copy)]
 enum Page {
     Accounts,
     Games,
@@ -378,9 +385,9 @@ pub struct Main {
     /// The action a new hotkey is being picked for.
     picking: Option<&'static str>,
     altmanager: Option<(std::path::PathBuf, usize)>,
-    /// The Usernames page: names to check, then length, digits and underscore for the search.
+    /// The Usernames page: names to check, then what to search for, with digits and underscore for short names.
     names: String,
-    short: (u32, bool, bool),
+    find: (Find, bool, bool),
 }
 
 impl Main {
@@ -413,7 +420,7 @@ impl Main {
             picking: None,
             altmanager,
             names: String::new(),
-            short: (4, true, false),
+            find: (Find::Short(4), true, false),
         }
     }
 
@@ -2005,63 +2012,72 @@ impl Main {
 
     fn usernames(&mut self, ui: &mut Ui, st: &mut State) {
         ui.heading("Usernames");
-        ui.label(RichText::new("See which Roblox usernames nobody has. No account needed.").color(pal().muted));
+        ui.label(RichText::new("See which Roblox usernames nobody has. It goes slowly so Roblox doesn't block you.").color(pal().muted));
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Find free names with");
-            let (len, digits, underscore) = &mut self.short;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Find free");
+            let (find, digits, underscore) = &mut self.find;
             for n in 3..=5 {
-                ui.selectable_value(len, n, format!("{n} letters"));
+                ui.selectable_value(find, Find::Short(n), format!("{n} letters"));
             }
-            ui.checkbox(digits, "Numbers");
-            ui.checkbox(underscore, "Underscore");
+            ui.selectable_value(find, Find::RealWords, "Real words");
+            ui.selectable_value(find, Find::MadeUpWords, "Made-up words");
+            if matches!(find, Find::Short(_)) {
+                ui.checkbox(digits, "Numbers");
+                ui.checkbox(underscore, "Underscore");
+            }
             if st.names.running {
                 if ui.button("Stop").clicked() {
                     st.names.stop();
                 }
             } else if primary(ui, true, "Find").clicked() {
-                let (len, digits, underscore) = self.short;
-                self.later(move |c| c.check_names(ops::short_names(len, digits, underscore), true));
+                let (find, digits, underscore) = self.find;
+                self.later(move |c| match find {
+                    Find::Short(len) => c.check_names(ops::short_names(len, digits, underscore)),
+                    Find::RealWords => c.check_names(ops::real_words()),
+                    Find::MadeUpWords => c.check_names(ops::made_up_words()),
+                });
             }
         });
-        if self.short.0 < 5 {
-            ui.label(small("Almost all of these are taken. Leave it running while you use Method; it keeps looking."));
-        }
+        ui.label(small(match self.find.0 {
+            Find::Short(3 | 4) => "Almost all of these are taken. Leave it running while you use Method; it keeps looking.",
+            Find::Short(_) => "Every mix of letters, so most can't be said out loud.",
+            Find::RealWords => "72,000 English words of 3 to 12 letters. Short ones are nearly all taken.",
+            Find::MadeUpWords => "Invented five-letter words you can say, like tevor or qevlo.",
+        }));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add(TextEdit::multiline(&mut self.names).hint_text("Or type names to check, one per line").desired_rows(3).desired_width(300.0));
             let names: Vec<String> = self.names.split([',', '\n', ' ']).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
             if ui.add_enabled(!names.is_empty() && !st.names.running, Button::new(format!("Check {}", names.len()))).clicked() {
-                st.names.results.retain(|(n, _)| !names.iter().any(|m| same(m, n)));
-                self.later(move |c| c.check_names(names.into_iter(), false));
+                st.names.free.retain(|n| !names.iter().any(|m| same(m, n)));
+                self.later(move |c| c.check_names(names.into_iter()));
             }
         });
         ui.add_space(6.0);
-        let free: Vec<&str> = st.names.results.iter().filter(|r| r.1.is_none()).map(|r| r.0.as_str()).collect();
-        let mut clear = false;
         ui.horizontal(|ui| {
             if st.names.running {
                 ui.spinner();
             }
-            ui.label(format!("{} free, {} checked", free.len(), thousands(st.names.checked as i64)));
-            if !free.is_empty() && ui.button("Copy all free").clicked() {
-                ui.ctx().copy_text(free.join("\n"));
+            ui.label(format!("{} free, {} checked", st.names.free.len(), thousands(st.names.checked as i64)));
+            if !st.names.free.is_empty() {
+                if ui.button("Copy all").clicked() {
+                    ui.ctx().copy_text(st.names.free.join("\n"));
+                }
+                if ui.button("Clear").clicked() {
+                    st.names.free.clear();
+                }
             }
-            clear = !st.names.results.is_empty() && ui.button("Clear").clicked();
         });
-        if clear {
-            st.names.results.clear();
-        }
         ui.colored_label(RED, &st.names.error);
-        let all = &st.names.results;
+        let all = &st.names.free;
         ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, all.len(), |ui, rows| {
-            for (name, problem) in rows.map(|i| &all[all.len() - 1 - i]) {
+            for name in rows.map(|i| &all[all.len() - 1 - i]) {
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(problem.is_none(), Button::new("Copy")).clicked() {
+                    if ui.button("Copy").clicked() {
                         ui.ctx().copy_text(name.clone());
                     }
                     ui.label(RichText::new(name).font(strong(13.5)));
-                    ui.label(small(problem.as_deref().unwrap_or("Free")));
                 });
             }
         });

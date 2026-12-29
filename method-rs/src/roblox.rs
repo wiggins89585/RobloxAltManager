@@ -187,16 +187,19 @@ impl Api {
         }
     }
 
-    /// Why nobody could sign up with this username now, or None if it's free.
-    pub fn name_problem(&self, name: &str) -> Result<Option<String>, String> {
+    /// The ones of these usernames (100 at most) that belong to someone.
+    pub fn taken_names(&self, names: &[String]) -> Result<Vec<String>, String> {
+        let body = json!({ "usernames": names, "excludeBannedUsers": false });
+        let r = self.post(&mut Session::default(), "https://users.roblox.com/v1/usernames/users", Some(body))?;
+        let users = r["data"].as_array().ok_or("Roblox sent an unexpected answer")?;
+        Ok(users.iter().filter_map(|u| u["requestedUsername"].as_str().map(str::to_owned)).collect())
+    }
+
+    /// Whether someone could sign up with this username now: not taken, and allowed by Roblox.
+    pub fn name_free(&self, name: &str) -> Result<bool, String> {
         let name = crate::launch::escape(name);
         let r = self.get_public(&format!("https://auth.roblox.com/v1/usernames/validate?username={name}&birthday=2000-01-01&context=Signup"))?;
-        match r["code"].as_i64() {
-            Some(0) => Ok(None),
-            Some(1) => Ok(Some("Taken".into())),
-            Some(_) => Ok(Some(r["message"].as_str().unwrap_or("Not allowed").into())),
-            None => Err("Roblox sent an unexpected answer".into()),
-        }
+        r["code"].as_i64().map(|c| c == 0).ok_or("Roblox sent an unexpected answer".into())
     }
 
     /// Finds a user by name, including banned ones.

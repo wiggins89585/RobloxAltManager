@@ -131,8 +131,7 @@ pub type Loading<T> = Option<Result<T, String>>;
 /// The username checker.
 #[derive(Default)]
 pub struct Names {
-    /// Each name with what's wrong with it, or None if it's free.
-    pub results: Vec<(String, Option<String>)>,
+    pub free: Vec<String>,
     pub checked: usize,
     pub running: bool,
     pub error: String,
@@ -144,6 +143,7 @@ impl Names {
     pub fn stop(&mut self) {
         self.run += 1;
         self.running = false;
+        self.error.clear();
     }
 }
 
@@ -1018,59 +1018,86 @@ impl Core {
         });
     }
 
-    /// Asks Roblox about each name until they run out or it's stopped. `only_free` leaves the rest out of the results.
-    pub fn check_names(self: &Arc<Self>, names: impl Iterator<Item = String> + Send + 'static, only_free: bool) {
+    /// Looks for free names until they run out or it's stopped. Goes slowly on purpose: too many requests and
+    /// Roblox ignores this connection for a while, logins and games included.
+    pub fn check_names(self: &Arc<Self>, names: impl Iterator<Item = String> + Send + 'static) {
         let mut st = self.lock();
         st.names.stop();
         let run = st.names.run;
-        (st.names.running, st.names.checked, st.names.error) = (true, 0, String::new());
+        (st.names.running, st.names.checked) = (true, 0);
         drop(st);
-        let (c, names) = (self.clone(), Mutex::new(names));
+        let c = self.clone();
         std::thread::spawn(move || {
-            // Four at once is about 25 names a second.
-            std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(|| c.check_names_worker(&names, only_free, run)))));
-            let mut st = c.lock();
-            if st.names.run == run {
-                st.names.running = false;
+            if c.names_worker(names, run).is_some() {
+                c.lock().names.stop();
             }
-            drop(st);
             c.ctx.request_repaint();
         });
     }
 
-    fn check_names_worker(&self, names: &Mutex<impl Iterator<Item = String>>, only_free: bool, run: u64) {
+    /// None if it was stopped.
+    fn names_worker(&self, mut names: impl Iterator<Item = String>, run: u64) -> Option<()> {
         loop {
-            let Some(name) = names.lock().unwrap().next() else { return };
-            let mut tries = 0;
-            let problem = loop {
-                if self.lock().names.run != run {
-                    return;
+            let batch: Vec<String> = names.by_ref().take(100).collect();
+            if batch.is_empty() {
+                return Some(());
+            }
+            // One request finds most of the taken ones; only the rest need asking about one by one.
+            let taken = self.ask(run, || self.api.taken_names(&batch))?;
+            let (gone, rest): (Vec<_>, Vec<_>) = batch.into_iter().partition(|n| taken.iter().any(|t| same(t, n)));
+            self.lock().names.checked += gone.len();
+            for name in rest {
+                let free = self.ask(run, || self.api.name_free(&name))?;
+                let mut st = self.lock();
+                st.names.checked += 1;
+                if free && !st.names.free.iter().any(|n| same(n, &name)) {
+                    st.names.free.push(name);
                 }
-                match self.api.name_problem(&name) {
-                    Ok(p) => break p,
-                    // Usually Roblox asking to slow down.
-                    Err(_) if tries < 6 => tries += 1,
-                    Err(e) => {
-                        let mut st = self.lock();
-                        if st.names.run == run {
-                            st.names.stop();
-                            st.names.error = format!("Stopped: {e}. Try again in a minute.");
-                        }
-                        return;
+                drop(st);
+                self.ctx.request_repaint();
+                self.wait(run, Duration::from_millis(500))?;
+            }
+            self.ctx.request_repaint();
+            if names.size_hint().1 != Some(0) {
+                self.wait(run, Duration::from_secs(8))?;
+            }
+        }
+    }
+
+    /// Repeats a request until Roblox answers, waiting longer each time. None if stopped.
+    fn ask<T>(&self, run: u64, request: impl Fn() -> Result<T, String>) -> Option<T> {
+        let mut secs = 15;
+        loop {
+            self.wait(run, Duration::ZERO)?;
+            match request() {
+                Ok(v) => {
+                    self.lock().names.error.clear();
+                    return Some(v);
+                }
+                Err(e) => {
+                    let mut st = self.lock();
+                    if st.names.run == run {
+                        st.names.error = format!("{}. Trying again in {secs} seconds.", e.trim_end_matches('.'));
                     }
                 }
-                std::thread::sleep(Duration::from_secs(5));
-            };
-            let mut st = self.lock();
-            if st.names.run != run {
-                return;
             }
-            st.names.checked += 1;
-            if (problem.is_none() || !only_free) && !st.names.results.iter().any(|(n, _)| same(n, &name)) {
-                st.names.results.push((name, problem));
+            self.ctx.request_repaint();
+            self.wait(run, Duration::from_secs(secs))?;
+            secs = (secs * 2).min(300);
+        }
+    }
+
+    /// None as soon as this search is stopped.
+    fn wait(&self, run: u64, time: Duration) -> Option<()> {
+        let end = Instant::now() + time;
+        loop {
+            if self.lock().names.run != run {
+                return None;
             }
-            drop(st);
-            self.ctx.request_repaint_after(Duration::from_millis(200));
+            if Instant::now() >= end {
+                return Some(());
+            }
+            std::thread::sleep(Duration::from_millis(100).min(time));
         }
     }
 
@@ -2053,17 +2080,34 @@ pub fn new_token() -> String {
     (0..32).map(|_| pick("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")).collect()
 }
 
-/// Every allowed username of this length once, in a scattered order that starts somewhere new each time.
+/// Every number below `total` once, in a scattered order that starts somewhere new each time.
+fn scattered(total: u64) -> impl Iterator<Item = u64> + Send + 'static {
+    let start = u64::from(random(u32::MAX));
+    // The step is a prime that doesn't divide any total used here, so it reaches every number.
+    (0..total).map(move |i| (start + i * 1_000_003) % total)
+}
+
+/// Every English word of 3 to 12 letters once. The list is Vim's US English spelling dictionary, without names.
+pub fn real_words() -> impl Iterator<Item = String> + Send + 'static {
+    let words: Vec<&str> = include_str!("../assets/words.txt").lines().collect();
+    scattered(words.len() as u64).map(move |i| words[i as usize].into())
+}
+
+/// Endless invented five-letter words that can be said out loud, like "tevor" and "qevlo".
+pub fn made_up_words() -> impl Iterator<Item = String> + Send + 'static {
+    std::iter::repeat_with(|| {
+        let shape = if random(2) == 0 { "cvcvc" } else { "cvccv" };
+        shape.chars().map(|c| pick(if c == 'v' { "aeiouy" } else { "bcdfghjklmnpqrstvwxz" })).collect()
+    })
+}
+
+/// Every allowed username of this length once.
 pub fn short_names(len: u32, digits: bool, underscore: bool) -> impl Iterator<Item = String> + Send + 'static {
     let mut letters = b"abcdefghijklmnopqrstuvwxyz".to_vec();
     letters.extend(digits.then_some(b"0123456789").into_iter().flatten());
     letters.extend(underscore.then_some(b'_'));
     let base = letters.len() as u64;
-    let total = base.pow(len);
-    let start = u64::from(random(u32::MAX));
-    // The step is a prime that no alphabet size here is a multiple of, so it reaches every number once.
-    (0..total).filter_map(move |i| {
-        let mut n = (start + i * 1_000_003) % total;
+    scattered(base.pow(len)).filter_map(move |mut n| {
         let mut name = String::new();
         for _ in 0..len {
             name.push(char::from(letters[(n % base) as usize]));
@@ -2128,6 +2172,10 @@ mod tests {
         assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len());
         assert!(all.iter().all(|n| n.len() == 3 && !n.starts_with('_') && !n.ends_with('_')));
         assert_eq!(short_names(4, false, false).collect::<HashSet<_>>().len(), 26usize.pow(4));
+        let words: HashSet<String> = real_words().collect();
+        assert_eq!(words.len(), include_str!("../assets/words.txt").lines().count());
+        assert!(words.iter().all(|w| (3..=12).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase())));
+        assert!(made_up_words().take(500).all(|w| w.len() == 5));
     }
 
     #[test]
