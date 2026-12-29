@@ -126,6 +126,8 @@ struct Timers {
 }
 
 /// Something a dialog is waiting on.
+const CHECKING: &str = "Checking accounts";
+
 pub type Loading<T> = Option<Result<T, String>>;
 
 /// The username checker.
@@ -514,7 +516,7 @@ impl Core {
     // ---------- Checking accounts ----------
 
     pub fn check(self: &Arc<Self>, ids: Vec<Uuid>) {
-        self.job("Checking accounts", move |c| {
+        self.job(CHECKING, move |c| {
             let mut count: HashMap<&str, usize> = HashMap::new();
             for (i, &id) in ids.iter().enumerate() {
                 if i > 0 && !Self::pause(&c.cancel_job, Duration::from_millis(250)) {
@@ -1227,8 +1229,31 @@ impl Core {
         });
     }
 
-    /// Downloads the update, swaps the exe and restarts.
+    /// Updates once no other job is running. An account check is cut short, since one often runs when Method opens.
     pub fn install_update(self: &Arc<Self>, u: Update) {
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let mut told = false;
+            while let Some(job) = c.busy_with() {
+                if job == CHECKING {
+                    c.cancel_job.store(true, Relaxed);
+                } else if !told {
+                    told = true;
+                    c.lock().messages.push(format!("Method will update and restart by itself when this is done: {job}."));
+                    c.ctx.request_repaint();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            c.download_update(u);
+        });
+    }
+
+    fn busy_with(&self) -> Option<String> {
+        self.lock().job.clone()
+    }
+
+    /// Downloads the update, swaps the exe and restarts.
+    fn download_update(self: &Arc<Self>, u: Update) {
         self.job("Downloading the update", move |c| {
             c.say(format!("Downloading version {}…", u.version));
             let new = update::download(&c.api, &u);
