@@ -28,6 +28,7 @@ type Todo = Box<dyn FnOnce(&Arc<Core>)>;
 enum Page {
     Accounts,
     Games,
+    Names,
     Schedules,
     Tools,
     Monitor,
@@ -57,6 +58,15 @@ pub struct App {
     password: String,
     error: String,
     new_vault: bool,
+    text_menu: TextMenu,
+}
+
+#[derive(Default)]
+struct TextMenu {
+    /// The text box it's open for, and where that was clicked.
+    open: Option<(egui::Id, egui::Pos2)>,
+    /// What was selected in which text box; clicks clear it, so it's put back on opening and choosing.
+    selection: Option<(egui::Id, egui::text::CCursorRange)>,
 }
 
 impl App {
@@ -67,11 +77,22 @@ impl App {
         }
         theme::apply(&cc.egui_ctx, &settings.theme, &settings.accent_color, settings.glass_frost);
         let new_vault = want_password && !data_dir().join("vault.json").exists();
-        let mut app = App { ui: None, settings: Some(settings), multi, password: String::new(), error: String::new(), new_vault };
+        let mut app = App { ui: None, settings: Some(settings), multi, password: String::new(), error: String::new(), new_vault, text_menu: TextMenu::default() };
         if !new_vault {
             app.open(&cc.egui_ctx, None);
         }
         app
+    }
+
+    fn screen(&mut self, ui: &mut Ui) {
+        if let Some(main) = &mut self.ui {
+            return main.show(ui);
+        }
+        let (title, button) =
+            if self.new_vault { ("Create a master password", "Create vault") } else { ("Enter your master password", "Unlock") };
+        if let Some(p) = password_screen(ui, title, button, &mut self.password, &self.error, true) {
+            self.open(ui.ctx(), Some(&p));
+        }
     }
 
     fn open(&mut self, ctx: &egui::Context, password: Option<&str>) {
@@ -90,14 +111,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         resize_edges(ui.ctx());
         top_bar(ui);
-        if let Some(main) = &mut self.ui {
-            return main.show(ui);
-        }
-        let (title, button) =
-            if self.new_vault { ("Create a master password", "Create vault") } else { ("Enter your master password", "Unlock") };
-        if let Some(p) = password_screen(ui, title, button, &mut self.password, &self.error, true) {
-            self.open(ui.ctx(), Some(&p));
-        }
+        self.screen(ui);
+        // Last, because a text box drawn after this would drop the focus the menu gives back.
+        text_menu(ui.ctx(), &mut self.text_menu);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -132,6 +148,44 @@ fn password_screen(ui: &mut Ui, title: &str, button: &str, text: &mut String, er
         });
     });
     (go && !(needed && text.is_empty())).then(|| std::mem::take(text))
+}
+
+fn reselect(ctx: &egui::Context, selection: Option<(egui::Id, egui::text::CCursorRange)>) {
+    if let Some((id, range)) = selection && let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
+        state.cursor.set_char_range(Some(range));
+        state.store(ctx, id);
+    }
+}
+
+/// Cut, copy and paste on right-click, which egui's text boxes don't have.
+fn text_menu(ctx: &egui::Context, menu: &mut TextMenu) {
+    use egui::text_edit::TextEditState;
+    if ctx.input(|i| i.pointer.secondary_clicked()) {
+        let under = ctx.interaction_snapshot(|s| s.contains_pointer.clone());
+        let edit = under.into_iter().find(|&id| TextEditState::load(ctx, id).is_some());
+        menu.open = edit.zip(ctx.input(|i| i.pointer.interact_pos()));
+        menu.selection = menu.selection.filter(|s| Some(s.0) == edit);
+        reselect(ctx, menu.selection);
+    } else if menu.open.is_none() && !ctx.input(|i| i.pointer.secondary_down()) {
+        let focused = ctx.memory(|m| m.focused());
+        menu.selection = focused.and_then(|id| Some((id, TextEditState::load(ctx, id)?.cursor.char_range()?)));
+    }
+    let Some((edit, at)) = menu.open else { return };
+    let mut open = true;
+    let popup = egui::Popup::new(egui::Id::unique("text menu"), ctx.clone(), at, egui::LayerId::background());
+    popup.kind(egui::PopupKind::Menu).layout(Layout::top_down_justified(Align::Min)).open_bool(&mut open).show(|ui| {
+        for (name, command) in [("Cut", ViewportCommand::RequestCut), ("Copy", ViewportCommand::RequestCopy), ("Paste", ViewportCommand::RequestPaste)] {
+            if ui.button(name).clicked() {
+                reselect(ctx, menu.selection);
+                ctx.memory_mut(|m| m.request_focus(edit));
+                ctx.send_viewport_cmd(command);
+                ctx.request_repaint();
+            }
+        }
+    });
+    if !open {
+        menu.open = None;
+    }
 }
 
 /// The window has no Windows title bar: this one drags it, and holds minimise, maximise and close.
@@ -324,6 +378,9 @@ pub struct Main {
     /// The action a new hotkey is being picked for.
     picking: Option<&'static str>,
     altmanager: Option<(std::path::PathBuf, usize)>,
+    /// The Usernames page: names to check, then length, digits and underscore for the search.
+    names: String,
+    short: (u32, bool, bool),
 }
 
 impl Main {
@@ -355,6 +412,8 @@ impl Main {
             game_open: None,
             picking: None,
             altmanager,
+            names: String::new(),
+            short: (4, true, false),
         }
     }
 
@@ -428,6 +487,7 @@ impl Main {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.page {
             Page::Accounts => self.accounts(ui, &mut st),
             Page::Games => self.games(ui, &mut st),
+            Page::Names => self.usernames(ui, &mut st),
             Page::Schedules => self.schedules(ui, &mut st),
             Page::Tools => self.tools(ui, &mut st),
             Page::Monitor => self.monitor(ui, &mut st),
@@ -481,7 +541,7 @@ impl Main {
             egui::Panel::bottom("nav").frame(Frame::new()).show_separator_line(false).show(ui, |ui| {
                 ui.separator();
                 let log = if st.unread > 0 { format!("Log ({})", st.unread) } else { "Log".into() };
-                for (page, name) in [(Page::Games, "Games".into()), (Page::Schedules, "Schedules".into()), (Page::Tools, "Client tools".into()), (Page::Monitor, "Monitor".into()), (Page::Log, log), (Page::Settings, "Settings".into())] {
+                for (page, name) in [(Page::Games, "Games".into()), (Page::Names, "Usernames".into()), (Page::Schedules, "Schedules".into()), (Page::Tools, "Client tools".into()), (Page::Monitor, "Monitor".into()), (Page::Log, log), (Page::Settings, "Settings".into())] {
                     if nav_item(ui, self.page == page, &name, "").clicked() {
                         self.page = page;
                         self.no_flags = crate::launch::roblox_versions().is_empty();
@@ -639,10 +699,9 @@ impl Main {
         egui::Panel::bottom("launch").frame(frame).show(ui, |ui| {
             if st.panel.server_fields {
                 ui.horizontal(|ui| {
-                    let wide = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+                    let wide = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
                     for (hint, text) in [
                         ("Job ID (one specific server)", &mut st.panel.job_id),
-                        ("Private server access code", &mut st.panel.access_code),
                         ("Private server link code", &mut st.panel.link_code),
                     ] {
                         ui.add_sized([wide, 22.0], TextEdit::singleline(text).hint_text(hint));
@@ -691,7 +750,9 @@ impl Main {
                     });
                     self.presets(ui, st);
                     let edit = TextEdit::singleline(&mut st.panel.game).hint_text("Place ID, game link or private server link");
-                    ui.add_sized([ui.available_width(), 24.0], edit);
+                    if ui.add_sized([ui.available_width(), 24.0], edit).changed() {
+                        st.panel.access_code.clear(); // only presets set it, and it has no box of its own
+                    }
                 });
             });
         });
@@ -717,7 +778,7 @@ impl Main {
                     st.panel.job_id.clone_from(&p.job_id);
                     st.panel.access_code.clone_from(&p.private_server_access_code);
                     st.panel.link_code.clone_from(&p.private_server_link_code);
-                    st.panel.server_fields = [&p.job_id, &p.private_server_access_code, &p.private_server_link_code].iter().any(|s| !s.is_empty());
+                    st.panel.server_fields = [&p.job_id, &p.private_server_link_code].iter().any(|s| !s.is_empty());
                     ui.close();
                 }
             }
@@ -795,7 +856,25 @@ impl Main {
         v.into_iter().map(|a| a.id).collect()
     }
 
+    /// Cookies or user:pass lines pasted onto the account list open the matching import window.
+    fn paste_accounts(&mut self, ctx: &egui::Context) {
+        let pasted = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }));
+        let Some(text) = pasted else { return };
+        let group = or_ungrouped(&self.group);
+        if text.lines().any(|l| normalize_cookie(l).is_some()) {
+            self.dialog = Some(Dialog::Import { text, group });
+        } else if !ops::parse_logins(&text).is_empty() {
+            self.dialog = Some(Dialog::Bulk { text, group, delay: 2 });
+        } else {
+            self.later(|c| c.lock().status = "Click a text box first, then paste. Only cookies or user:pass lines can be pasted here.".into());
+        }
+    }
+
     fn accounts(&mut self, ui: &mut Ui, st: &mut State) {
+        let typing = ui.memory(|m| m.focused().is_some());
+        if self.dialog.is_none() && !typing {
+            self.paste_accounts(ui.ctx());
+        }
         if st.vault.accounts().is_empty() {
             return self.empty(ui);
         }
@@ -905,7 +984,6 @@ impl Main {
         });
         ui.add_space(4.0);
 
-        let typing = ui.memory(|m| m.focused().is_some());
         if self.dialog.is_none() && !typing && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::A)) {
             st.selected.extend(&shown);
         }
@@ -1316,6 +1394,7 @@ impl Main {
                     });
                     if ui.button("Use").on_hover_text("Put this game in the launch bar").clicked() {
                         st.panel.game = g.place_id.to_string();
+                        st.panel.access_code.clear();
                         self.page = Page::Accounts;
                     }
                     let open = self.game_open == Some(g.place_id);
@@ -1921,6 +2000,70 @@ impl Main {
                 }
                 ui.label(small(concat!("You have ", env!("CARGO_PKG_VERSION"))));
             });
+        });
+    }
+
+    fn usernames(&mut self, ui: &mut Ui, st: &mut State) {
+        ui.heading("Usernames");
+        ui.label(RichText::new("See which Roblox usernames nobody has. No account needed.").color(pal().muted));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Find free names with");
+            let (len, digits, underscore) = &mut self.short;
+            for n in 3..=5 {
+                ui.selectable_value(len, n, format!("{n} letters"));
+            }
+            ui.checkbox(digits, "Numbers");
+            ui.checkbox(underscore, "Underscore");
+            if st.names.running {
+                if ui.button("Stop").clicked() {
+                    st.names.stop();
+                }
+            } else if primary(ui, true, "Find").clicked() {
+                let (len, digits, underscore) = self.short;
+                self.later(move |c| c.check_names(ops::short_names(len, digits, underscore), true));
+            }
+        });
+        if self.short.0 < 5 {
+            ui.label(small("Almost all of these are taken. Leave it running while you use Method; it keeps looking."));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::multiline(&mut self.names).hint_text("Or type names to check, one per line").desired_rows(3).desired_width(300.0));
+            let names: Vec<String> = self.names.split([',', '\n', ' ']).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+            if ui.add_enabled(!names.is_empty() && !st.names.running, Button::new(format!("Check {}", names.len()))).clicked() {
+                st.names.results.retain(|(n, _)| !names.iter().any(|m| same(m, n)));
+                self.later(move |c| c.check_names(names.into_iter(), false));
+            }
+        });
+        ui.add_space(6.0);
+        let free: Vec<&str> = st.names.results.iter().filter(|r| r.1.is_none()).map(|r| r.0.as_str()).collect();
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            if st.names.running {
+                ui.spinner();
+            }
+            ui.label(format!("{} free, {} checked", free.len(), thousands(st.names.checked as i64)));
+            if !free.is_empty() && ui.button("Copy all free").clicked() {
+                ui.ctx().copy_text(free.join("\n"));
+            }
+            clear = !st.names.results.is_empty() && ui.button("Clear").clicked();
+        });
+        if clear {
+            st.names.results.clear();
+        }
+        ui.colored_label(RED, &st.names.error);
+        let all = &st.names.results;
+        ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, all.len(), |ui, rows| {
+            for (name, problem) in rows.map(|i| &all[all.len() - 1 - i]) {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(problem.is_none(), Button::new("Copy")).clicked() {
+                        ui.ctx().copy_text(name.clone());
+                    }
+                    ui.label(RichText::new(name).font(strong(13.5)));
+                    ui.label(small(problem.as_deref().unwrap_or("Free")));
+                });
+            }
         });
     }
 

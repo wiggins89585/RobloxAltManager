@@ -128,6 +128,25 @@ struct Timers {
 /// Something a dialog is waiting on.
 pub type Loading<T> = Option<Result<T, String>>;
 
+/// The username checker.
+#[derive(Default)]
+pub struct Names {
+    /// Each name with what's wrong with it, or None if it's free.
+    pub results: Vec<(String, Option<String>)>,
+    pub checked: usize,
+    pub running: bool,
+    pub error: String,
+    /// Changes on every start and stop, which is how older workers know to quit.
+    run: u64,
+}
+
+impl Names {
+    pub fn stop(&mut self) {
+        self.run += 1;
+        self.running = false;
+    }
+}
+
 pub struct State {
     pub vault: Vault,
     pub settings: Settings,
@@ -157,6 +176,7 @@ pub struct State {
     games_for: String,
     /// Decoded game pictures by place id, waiting for the UI.
     pub game_icons: Vec<(i64, Avatar)>,
+    pub names: Names,
     pub funds: String,
     pub payout: Option<Payout>,
     /// A new version to ask the user about.
@@ -345,6 +365,7 @@ impl Core {
             games: None,
             games_for: String::new(),
             game_icons: vec![],
+            names: Names::default(),
             funds: String::new(),
             payout: None,
             update: None,
@@ -995,6 +1016,62 @@ impl Core {
                 }
             }
         });
+    }
+
+    /// Asks Roblox about each name until they run out or it's stopped. `only_free` leaves the rest out of the results.
+    pub fn check_names(self: &Arc<Self>, names: impl Iterator<Item = String> + Send + 'static, only_free: bool) {
+        let mut st = self.lock();
+        st.names.stop();
+        let run = st.names.run;
+        (st.names.running, st.names.checked, st.names.error) = (true, 0, String::new());
+        drop(st);
+        let (c, names) = (self.clone(), Mutex::new(names));
+        std::thread::spawn(move || {
+            // Four at once is about 25 names a second.
+            std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(|| c.check_names_worker(&names, only_free, run)))));
+            let mut st = c.lock();
+            if st.names.run == run {
+                st.names.running = false;
+            }
+            drop(st);
+            c.ctx.request_repaint();
+        });
+    }
+
+    fn check_names_worker(&self, names: &Mutex<impl Iterator<Item = String>>, only_free: bool, run: u64) {
+        loop {
+            let Some(name) = names.lock().unwrap().next() else { return };
+            let mut tries = 0;
+            let problem = loop {
+                if self.lock().names.run != run {
+                    return;
+                }
+                match self.api.name_problem(&name) {
+                    Ok(p) => break p,
+                    // Usually Roblox asking to slow down.
+                    Err(_) if tries < 6 => tries += 1,
+                    Err(e) => {
+                        let mut st = self.lock();
+                        if st.names.run == run {
+                            st.names.stop();
+                            st.names.error = format!("Stopped: {e}. Try again in a minute.");
+                        }
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            };
+            let mut st = self.lock();
+            if st.names.run != run {
+                return;
+            }
+            st.names.checked += 1;
+            if (problem.is_none() || !only_free) && !st.names.results.iter().any(|(n, _)| same(n, &name)) {
+                st.names.results.push((name, problem));
+            }
+            drop(st);
+            self.ctx.request_repaint_after(Duration::from_millis(200));
+        }
     }
 
     pub fn open_browser(&self, ids: &[Uuid]) {
@@ -1976,6 +2053,28 @@ pub fn new_token() -> String {
     (0..32).map(|_| pick("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")).collect()
 }
 
+/// Every allowed username of this length once, in a scattered order that starts somewhere new each time.
+pub fn short_names(len: u32, digits: bool, underscore: bool) -> impl Iterator<Item = String> + Send + 'static {
+    let mut letters = b"abcdefghijklmnopqrstuvwxyz".to_vec();
+    letters.extend(digits.then_some(b"0123456789").into_iter().flatten());
+    letters.extend(underscore.then_some(b'_'));
+    let base = letters.len() as u64;
+    let total = base.pow(len);
+    let start = u64::from(random(u32::MAX));
+    // The step is a prime that no alphabet size here is a multiple of, so it reaches every number once.
+    (0..total).filter_map(move |i| {
+        let mut n = (start + i * 1_000_003) % total;
+        let mut name = String::new();
+        for _ in 0..len {
+            name.push(char::from(letters[(n % base) as usize]));
+            n /= base;
+        }
+        // Roblox allows one underscore, not at either end.
+        let ok = !name.starts_with('_') && !name.ends_with('_') && name.matches('_').count() < 2;
+        ok.then_some(name)
+    })
+}
+
 /// A pronounceable name plus digits, within Roblox's 3 to 20 characters.
 pub fn random_username() -> String {
     let mut s: String = (0..3 + random(2)).flat_map(|_| [pick("bcdfghjklmnprstvwz"), pick("aeiou")]).collect();
@@ -2020,6 +2119,15 @@ mod tests {
         assert_eq!(p("a:1,b:2:3,\nA:9"), ["a|1", "b|2:3"]);
         assert_eq!(p("a\r\n1\r\nb\r\n2"), ["a|1", "b|2"]);
         assert!(p("a\nb\nc").is_empty() && p("a:,:b").is_empty());
+    }
+
+    #[test]
+    fn short_names_cover_everything_once() {
+        let all: Vec<String> = short_names(3, true, true).collect();
+        assert_eq!(all.len(), 36 * 37 * 36);
+        assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len());
+        assert!(all.iter().all(|n| n.len() == 3 && !n.starts_with('_') && !n.ends_with('_')));
+        assert_eq!(short_names(4, false, false).collect::<HashSet<_>>().len(), 26usize.pow(4));
     }
 
     #[test]

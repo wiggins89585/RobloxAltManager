@@ -1,13 +1,13 @@
 [package]
 name = "method"
-version = "2.4.4"
+version = "2.5.0"
 edition = "2024"
 
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
 # Only for the font with the star, and emoji in nicknames.
 egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 egui_extras = { version = "0.38", default-features = false }

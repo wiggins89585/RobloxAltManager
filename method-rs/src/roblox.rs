@@ -187,6 +187,18 @@ impl Api {
         }
     }
 
+    /// Why nobody could sign up with this username now, or None if it's free.
+    pub fn name_problem(&self, name: &str) -> Result<Option<String>, String> {
+        let name = crate::launch::escape(name);
+        let r = self.get_public(&format!("https://auth.roblox.com/v1/usernames/validate?username={name}&birthday=2000-01-01&context=Signup"))?;
+        match r["code"].as_i64() {
+            Some(0) => Ok(None),
+            Some(1) => Ok(Some("Taken".into())),
+            Some(_) => Ok(Some(r["message"].as_str().unwrap_or("Not allowed").into())),
+            None => Err("Roblox sent an unexpected answer".into()),
+        }
+    }
+
     /// Finds a user by name, including banned ones.
     pub fn resolve_user(&self, name: &str) -> Option<User> {
         let body = json!({ "usernames": [name], "excludeBannedUsers": false });
