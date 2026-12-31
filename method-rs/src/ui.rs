@@ -49,6 +49,8 @@ enum Dialog {
     Prompt { title: String, hint: &'static str, text: String, check: fn(&str) -> Option<&'static str>, run: Box<dyn FnOnce(&Arc<Core>, String)> },
     Import { text: String, group: String },
     Bulk { text: String, group: String, delay: u32 },
+    /// Each login with whether to use it.
+    Passwords { logins: Vec<(bool, String, String)>, group: String },
     Create { text: String, count: u32, month: u32, day: u32, year: i32, gender: String, group: String },
     Emails { ids: Vec<Uuid>, text: String, error: String },
     Payout { ids: Vec<Uuid>, payer: Uuid, group: String, amount: i64 },
@@ -518,6 +520,11 @@ impl Main {
                 text += &format!("\n\nCan't be paid, so skipped:\n{}", p.skipped.join("\n"));
             }
             self.dialog = Some(Dialog::Confirm { text, button: "Pay", run: Box::new(move |c| c.payout(p)) });
+        }
+        if self.dialog.is_none() && let Some(logins) = st.passwords.take() {
+            let new = |user: &str| !st.vault.accounts().iter().any(|a| same(&a.username, user));
+            let logins = logins.into_iter().map(|(u, p)| (new(&u), u, p)).collect();
+            self.dialog = Some(Dialog::Passwords { logins, group: or_ungrouped(&self.group) });
         }
         if self.dialog.is_none() && let Some(u) = st.update.take() {
             let mut text = format!("Method {} is out. You have {}. Update now? Method restarts by itself.", u.version, env!("CARGO_PKG_VERSION"));
@@ -1161,6 +1168,9 @@ impl Main {
             }
             if ui.button("Log in to several…").clicked() {
                 self.dialog = Some(Dialog::Bulk { text: String::new(), group: group.clone(), delay: 2 });
+            }
+            if ui.button("Import browser passwords…").on_hover_text("The .csv file from Chrome, Edge, Firefox and other browsers").clicked() {
+                self.later(Core::pick_passwords);
             }
             if ui.button("Import cookies…").clicked() {
                 self.dialog = Some(Dialog::Import { text: String::new(), group: group.clone() });
@@ -2141,6 +2151,19 @@ impl Main {
                     let n = ops::parse_logins(text).len();
                     buttons(ui, n > 0, &format!("Log in to {n}"));
                 }
+                Dialog::Passwords { logins, group } => {
+                    ui.label(RichText::new("Import browser passwords").font(strong(13.5)));
+                    ui.label(RichText::new("Method logs in to each account you tick and saves its password in the vault. Solve any puzzle a login window shows. Delete the .csv file afterwards: anyone who opens it can read all your passwords.").color(pal().muted));
+                    ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for (on, user, _) in logins.iter_mut() {
+                            let known = st.vault.accounts().iter().any(|a| same(&a.username, user));
+                            ui.checkbox(on, format!("{}{}", st.mask(user), if known { " (already in Method)" } else { "" }));
+                        }
+                    });
+                    group_picker(ui, &groups, group);
+                    let n = logins.iter().filter(|l| l.0).count();
+                    buttons(ui, n > 0, &format!("Log in to {n}"));
+                }
                 Dialog::Create { text, count, month, day, year, gender, group } => {
                     ui.label(RichText::new("Create Roblox accounts").font(strong(13.5)));
                     ui.label(RichText::new("Method fills in the sign-up form for each line. You solve the puzzle.").color(pal().muted));
@@ -2362,6 +2385,10 @@ impl Main {
             Dialog::Bulk { text, group, delay } => {
                 let logins = ops::parse_logins(&text);
                 self.later(move |c| c.bulk_login(logins, or_ungrouped(&group), delay));
+            }
+            Dialog::Passwords { logins, group } => {
+                let logins = logins.into_iter().filter(|l| l.0).map(|(_, u, p)| (u, p)).collect();
+                self.later(move |c| c.bulk_login(logins, or_ungrouped(&group), 2));
             }
             Dialog::Create { text, month, day, year, gender, group, .. } => {
                 let logins = ops::parse_logins(&text);

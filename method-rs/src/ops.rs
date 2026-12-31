@@ -179,6 +179,8 @@ pub struct State {
     /// Decoded game pictures by place id, waiting for the UI.
     pub game_icons: Vec<(i64, Avatar)>,
     pub names: Names,
+    /// Roblox logins read from a browser's password file, waiting for the UI to ask which to use.
+    pub passwords: Option<Vec<(String, String)>>,
     pub funds: String,
     pub payout: Option<Payout>,
     /// A new version to ask the user about.
@@ -368,6 +370,7 @@ impl Core {
             games_for: String::new(),
             game_icons: vec![],
             names: Names::default(),
+            passwords: None,
             funds: String::new(),
             payout: None,
             update: None,
@@ -1198,6 +1201,23 @@ impl Core {
                 Ok(_) => "Vault exported.".into(),
                 Err(e) => format!("Export failed: {e}"),
             });
+        });
+    }
+
+    /// Reads the password file a browser exports and offers its Roblox logins.
+    pub fn pick_passwords(self: &Arc<Self>) {
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let Some(from) = rfd::FileDialog::new().add_filter("Exported passwords", &["csv"]).pick_file() else { return };
+            let text = std::fs::read(from).map_err(|e| e.to_string());
+            let found = text.and_then(|b| String::from_utf8(b).map_err(|_| "it isn't a text file".into())).and_then(|t| roblox_passwords(&t));
+            let mut st = c.lock();
+            match found {
+                Ok(l) if l.is_empty() => st.messages.push("That file has no saved Roblox logins.".into()),
+                Ok(l) => st.passwords = Some(l),
+                Err(e) => st.messages.push(format!("That file can't be imported: {e}.")),
+            }
+            c.ctx.request_repaint();
         });
     }
 
@@ -2178,6 +2198,49 @@ pub fn parse_logins(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Rows of a CSV file. Quoted fields may hold commas, line breaks and doubled quotes.
+fn csv(text: &str) -> Vec<Vec<String>> {
+    let (mut rows, mut row, mut field, mut quoted) = (vec![], vec![], String::new(), false);
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => field.extend(chars.next()),
+            '"' if quoted || field.is_empty() => quoted = !quoted,
+            ',' if !quoted => row.push(std::mem::take(&mut field)),
+            '\r' if !quoted && chars.peek() == Some(&'\n') => {}
+            '\n' if !quoted => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
+            c => field.push(c),
+        }
+    }
+    row.push(field);
+    rows.push(row);
+    rows
+}
+
+/// The Roblox usernames and passwords in the file Chrome, Edge, Brave, Opera, Firefox or Safari exports.
+fn roblox_passwords(text: &str) -> Result<Vec<(String, String)>, String> {
+    let rows = csv(text);
+    let column = |name| rows[0].iter().position(|h| h.trim().eq_ignore_ascii_case(name));
+    let (Some(url), Some(user), Some(pass)) = (column("url"), column("username"), column("password")) else {
+        return Err("it needs url, username and password columns".into());
+    };
+    let mut out = vec![];
+    for r in &rows[1..] {
+        let (Some(url), Some(user), Some(pass)) = (r.get(url), r.get(user), r.get(pass)) else { continue };
+        // Chrome saves logins from the phone app as android://...@com.roblox.client/
+        let ours = crate::web::host_in(&url.replacen("http://", "https://", 1), &["roblox.com"])
+            || url.starts_with("android://") && url.trim_end_matches('/').ends_with("@com.roblox.client");
+        let login = (user.trim().to_owned(), pass.clone());
+        if ours && !login.0.is_empty() && !pass.is_empty() && !out.contains(&login) {
+            out.push(login);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2188,6 +2251,22 @@ mod tests {
         assert_eq!(p("a:1,b:2:3,\nA:9"), ["a|1", "b|2:3"]);
         assert_eq!(p("a\r\n1\r\nb\r\n2"), ["a|1", "b|2"]);
         assert!(p("a\nb\nc").is_empty() && p("a:,:b").is_empty());
+    }
+
+    #[test]
+    fn browser_passwords() {
+        let chrome = "\u{feff}name,url,username,password,note\r\n\
+            www.roblox.com,https://www.roblox.com/login,Al,\"a,b\"\"c:d\",\"two\r\nlines\"\r\n\
+            roblox.com,https://create.roblox.com/,Al,\"a,b\"\"c:d\",\r\n\
+            Roblox,android://hash==@com.roblox.client/,Bo,p\"w ,\r\n\
+            fake,https://roblox.com.evil.com/,X,x,\r\n\
+            bank,https://bank.com/?roblox.com,X,x,\r\n\
+            none,https://roblox.com/,,x,\r\n";
+        let login = |u: &str, p: &str| (u.to_owned(), p.to_owned());
+        assert_eq!(roblox_passwords(chrome).unwrap(), [login("Al", "a,b\"c:d"), login("Bo", "p\"w ")]);
+        let firefox = "\"url\",\"username\",\"password\",\"httpRealm\"\n\"https://www.roblox.com\",\"Cy\",\"1\",";
+        assert_eq!(roblox_passwords(firefox).unwrap(), [login("Cy", "1")]);
+        assert!(roblox_passwords("a,b\n1,2").is_err() && roblox_passwords("").is_err());
     }
 
     #[test]

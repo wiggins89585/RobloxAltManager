@@ -99,7 +99,7 @@ pub fn run(job: &Job, cancel: &AtomicBool) -> Result<Outcome, String> {
 
 // ---------- Browser process ----------
 
-fn host_in(url: &str, domains: &[&str]) -> bool {
+pub fn host_in(url: &str, domains: &[&str]) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#', '\\']).next().unwrap_or("").to_ascii_lowercase();
     // A user@ or :port prefix leaves characters no trusted name ends with, so those fail too.
